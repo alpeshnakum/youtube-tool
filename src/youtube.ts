@@ -26,6 +26,8 @@ export interface HeatmapResult {
   author: string;
   viewCount: number;
   isLive: boolean;
+  // Streamed live once (a stream recording), so it may have a live chat replay.
+  wasLive: boolean;
   thumbnails: string[];
   durationSeconds: number;
   heatmap: HeatmapPoint[];
@@ -149,6 +151,7 @@ async function fetchHeatmapNow(videoId: string): Promise<HeatmapResult> {
     author: String(details.author ?? ''),
     viewCount: Number(details.viewCount ?? 0) || 0,
     isLive: Boolean(details.isLive) || (Boolean(details.isLiveContent) && reportedDuration > 86400),
+    wasLive: Boolean(details.isLiveContent),
     thumbnails: pickThumbnails(details),
     durationSeconds,
     heatmap,

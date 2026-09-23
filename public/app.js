@@ -42,6 +42,7 @@ const peaksEl = el('peaks');
 const emptyEl = el('empty');
 const emptyTrim = el('empty-trim');
 const emptyFind = el('empty-find');
+const emptyChat = el('empty-chat');
 const peaksFind = el('peaks-find');
 const momentsBlock = el('moments-block');
 const momentsSub = el('moments-sub');
@@ -350,6 +351,34 @@ function findMoments() {
 }
 
 emptyFind.addEventListener('click', findMoments);
+
+// Stream recordings: chat messages over time stand in for the replay graph.
+emptyChat.addEventListener('click', async () => {
+  if (emptyChat.classList.contains('is-busy')) return;
+  const label = emptyChat.querySelector('span');
+  const current = data;
+  emptyChat.classList.add('is-busy');
+  emptyChat.disabled = true;
+  try {
+    const job = await runJob('/api/livechat', (state) => (label.textContent = `${state.stage} ${Math.round(state.progress * 100)}%`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoId: current.videoId, duration: current.durationSeconds }),
+    });
+    const response = await fetch(`/api/jobs/${job.id}/file`);
+    const chat = await response.json();
+    if (!response.ok) throw new Error(chat.error || 'Could not read the chat replay.');
+    if (data !== current) return;
+    Object.assign(data, { heatmap: chat.heatmap, peaks: chat.peaks, heatSource: 'chat', chatMessages: chat.messages });
+    render();
+  } catch (error) {
+    label.textContent = error.message;
+    setTimeout(() => (label.textContent = 'Use live chat replay'), 4000);
+  } finally {
+    emptyChat.classList.remove('is-busy');
+    emptyChat.disabled = false;
+  }
+});
 peaksFind.addEventListener('click', findMoments);
 
 /* ---------- trim modal ---------- */
@@ -835,6 +864,11 @@ function render() {
   statViews.textContent = data.viewCount ? formatViews(data.viewCount) : '—';
 
   const hasHeatmap = data.heatmap.length > 0;
+  const chat = data.heatSource === 'chat';
+  el('graph-title').textContent = chat ? 'Live chat activity' : 'Most Replayed';
+  el('graph-sub').textContent = chat ? `${data.chatMessages.toLocaleString()} chat messages across the stream (no replay data yet)` : 'Replay intensity across the full video';
+  el('peaks-title').textContent = chat ? 'Busiest chat moments' : 'Highest replayed sections';
+  emptyChat.hidden = hasHeatmap || !data.wasLive || !data.durationSeconds;
   graphBlock.hidden = !hasHeatmap;
   peaksBlock.hidden = !hasHeatmap;
   emptyEl.hidden = hasHeatmap;

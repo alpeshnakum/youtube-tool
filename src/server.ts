@@ -14,6 +14,9 @@ import { router as editorRoutes } from './editorRoutes';
 import { fetchSuggestions, searchVideos } from './search';
 import { getPreview } from './preview';
 import { scanCollection, validateScan } from './scan';
+import { chatActivity } from './livechat';
+import { writeFile } from 'node:fs/promises';
+import { makeTempDir } from './shared';
 
 const app = express();
 const PREVIEW_MAX_SECONDS = 600;
@@ -190,6 +193,24 @@ app.get('/api/bestframe', async (req, res) => {
     const status = error instanceof ClipError ? error.status : 502;
     res.status(status).json({ error: error instanceof Error ? error.message : 'Could not pick a frame.' });
   }
+});
+
+// Stream recordings rarely get a Most Replayed graph; their chat replay stands in for it.
+app.post('/api/livechat', (req, res) => {
+  const { videoId, duration } = req.body ?? {};
+  if (!isVideoId(videoId) || !(Number(duration) > 0)) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const job = startJob(async (control) => {
+    control.stage('Reading the chat replay');
+    const activity = await chatActivity(videoId, Number(duration));
+    const dir = await makeTempDir('livechat-result');
+    const file = path.join(dir, 'chat.json');
+    await writeFile(file, JSON.stringify({ heatmap: activity.heatmap, peaks: activity.peaks, messages: activity.messages }));
+    return { file, filename: 'chat.json', tempDir: dir };
+  });
+  res.status(202).json(publicJob(job));
 });
 
 app.post('/api/batch', (req, res) => {

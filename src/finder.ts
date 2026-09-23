@@ -11,6 +11,7 @@ import { type Chapter, type Signal, type Signals, collectSignals } from './signa
 import { type SponsorSegments, sponsorSegments } from './sponsorblock';
 import { transcribe } from './whisper';
 import { fetchHeatmap } from './youtube';
+import { chatActivity } from './livechat';
 import { ClipError, throwIfCancelled } from './ytdlp';
 
 export const CATEGORIES = ['funny', 'useful', 'quotable', 'hook'] as const;
@@ -143,7 +144,11 @@ export function captionsFor(videoId: string): Promise<Segment[] | null> {
 
 export async function findMoments(req: FindRequest, control: JobControl): Promise<JobResult> {
   const { videoId, duration } = req;
-  const heatmap = fetchHeatmap(videoId).then((r) => r.heatmap, () => []);
+  // A stream recording without replay data falls back to its chat: activity as the heatmap and
+  // laughing or cheering chat as comment-like reactions.
+  const info = fetchHeatmap(videoId).catch(() => null);
+  const chat = info.then((r) => (r?.wasLive && !r.heatmap.length ? chatActivity(videoId, duration).catch(() => null) : null));
+  const heatmap = Promise.all([info, chat]).then(([r, c]) => (r?.heatmap.length ? r.heatmap : (c?.heatmap ?? [])));
   const cutSource = pickCutSource(videoId, duration, control.signal);
   const sponsor = sponsorSegments(videoId);
   const ai = ollamaStatus();
@@ -180,6 +185,10 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   throwIfCancelled(control.signal);
   control.stage('Scoring moments');
   const points = await heatmap;
+  const fromChat = Boolean(points.length && (await chat));
+  const chatReactions = (await chat)?.reactions ?? [];
+  const loudestChat = Math.max(1, ...chatReactions.map((r) => r.count));
+  signals.comments.push(...chatReactions.map((r) => ({ time: r.time, weight: r.count / loudestChat, kind: 'comment' as const, label: r.label })));
   const skips = await sponsor;
   const tracks = buildTracks(duration, signals, points, segments, skips);
   const peaks = findPeaks(points, 8);
@@ -210,7 +219,7 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
     const cuts = cutsHeight ? await findCuts(videoId, cutsHeight, c.start - REACH_BACK * 2 - 1, c.start + SNAP * 2).catch(() => []) : [];
     const { start, end } = snap(c.start, c.end, duration, segments, cuts);
     if (picks.some((p) => start < p.end && end > p.start) || inSkip(skips, start, end)) continue;
-    const tags = describe(c, start, end, tracks, peaks, signals.chapters);
+    const tags = describe(c, start, end, tracks, peaks, signals.chapters).map((t) => (fromChat && t === 'replay peak' ? 'chat spike' : t));
     picks.push({
       start,
       end,
@@ -573,6 +582,7 @@ function fallbackTitle(c: Candidate, start: number, end: number, tags: string[],
   if (tags.some((t) => t.includes('comment'))) return 'Viewers point here';
   if (tags.includes('viewer highlight')) return 'Viewers’ highlight';
   if (tags.includes('replay peak')) return 'Most replayed part';
+  if (tags.includes('chat spike')) return 'Chat lit up';
   return `${LABELS[c.category]} moment`;
 }
 
@@ -588,6 +598,7 @@ function fallbackReason(c: Candidate, tags: string[]): string {
     chapter && `it starts the chapter “${chapter.slice('chapter: '.length)}”`,
     tags.includes('viewer highlight') && 'SponsorBlock viewers marked it as the highlight',
     tags.includes('replay peak') && 'viewers replay it most',
+    tags.includes('chat spike') && 'the live chat peaks here',
     tags.some((t) => t.includes('comment')) && 'viewers timestamp it in comments',
     tags.includes('loud') && 'the energy peaks',
   ].filter((x): x is string => typeof x === 'string');
