@@ -57,6 +57,9 @@ export function createPreview({ store, video, root }) {
   let dirty = true;
   let sourceToken = 0;
   let toastTimer = 0;
+  // Colour grade of the output picture: a canvas filter while drawing, then an optional pass over
+  // the pixels (LUTs).
+  let grade = { filter: 'none', apply: null };
   const frameHooks = new Set();
   const layoutHooks = new Set();
   const readyHooks = new Set();
@@ -127,6 +130,7 @@ export function createPreview({ store, video, root }) {
 
     if (frame === 'output') {
       if (video.readyState >= 2) {
+        c.filter = grade.filter;
         c.drawImage(
           video,
           crop.x * video.videoWidth,
@@ -138,6 +142,8 @@ export function createPreview({ store, video, root }) {
           picture.width,
           picture.height
         );
+        c.filter = 'none';
+        grade.apply?.(c, picture.width, picture.height);
       }
       return;
     }
@@ -336,6 +342,10 @@ export function createPreview({ store, video, root }) {
     dropKeyframes,
     loadSource,
     getSource: () => ({ ...source }),
+    setGrade(next) {
+      grade = next;
+      dirty = true;
+    },
     isOutputView: () => frame === 'output',
     cropAt: (seconds) => cropAt(state(), source, seconds),
     onFrame: (fn) => frameHooks.add(fn),

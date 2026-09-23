@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, listAssets, readAssetSync, speechCurve, uploadAsset, videoWaveform } from './audio';
 import { filmstrip } from './filmstrip';
+import { lutExists, lutPath, saveLut } from './luts';
 import { publicJob, startJob } from './jobs';
 import { HEIGHTS, isVideoId } from './shared';
 import { extractVideoId } from './youtube';
@@ -64,6 +65,22 @@ router.get('/api/speech', async (req, res) => {
   } catch (error) {
     fail(res, error);
   }
+});
+
+router.post('/api/luts', express.text({ type: () => true, limit: '20mb' }), async (req, res) => {
+  try {
+    res.json(await saveLut(typeof req.body === 'string' ? req.body : ''));
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.get('/api/luts/:id', (req, res) => {
+  if (!lutExists(req.params.id)) {
+    res.status(404).json({ error: 'That LUT was not found.' });
+    return;
+  }
+  res.type('text/plain').sendFile(lutPath(req.params.id));
 });
 
 router.post('/api/audio/upload', async (req, res) => {

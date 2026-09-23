@@ -6,6 +6,7 @@ import type { JobControl, JobResult } from './jobs';
 import { ensureSource } from './media';
 import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
 import { writeZip } from './zip';
+import { lutExists, lutPath } from './luts';
 import { ClipError } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
@@ -56,6 +57,14 @@ interface AudioMix {
   tracks: AudioTrack[];
 }
 
+// Colour grade from the page: a 3×3 matrix (rows R, G, B) and a contrast slope around mid-grey,
+// the same numbers its preview filter uses, then an optional .cube LUT.
+interface Grade {
+  matrix: number[];
+  contrast: number;
+  lut?: string;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -71,6 +80,7 @@ export interface ExportRequest {
   // null keeps the source frame rate.
   fps: 30 | 60 | null;
   filename: string;
+  grade?: Grade;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -106,7 +116,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -132,6 +142,16 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   if (!Object.hasOwn(QUALITY, quality)) throw new ClipError('Invalid quality preset.', 400);
   if (fps !== null && fps !== 30 && fps !== 60) throw new ClipError('Invalid frame rate.', 400);
   if (filename !== undefined && typeof filename !== 'string') throw new ClipError('Invalid file name.', 400);
+  if (
+    grade !== undefined &&
+    (!Array.isArray(grade.matrix) ||
+      grade.matrix.length !== 9 ||
+      !grade.matrix.every((n) => finite(n) && Math.abs(n) <= 4) ||
+      !(finite(grade.contrast) && grade.contrast >= 0 && grade.contrast <= 4) ||
+      (grade.lut !== undefined && !lutExists(grade.lut)))
+  ) {
+    throw new ClipError('Invalid colour settings.', 400);
+  }
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -145,6 +165,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     normalize,
     quality,
     fps,
+    grade,
     filename: safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`,
   };
 }
@@ -230,6 +251,16 @@ function audioGraph({ original, tracks }: AudioMix, length: number, out: string,
   return chains.join(';');
 }
 
+function gradeFilters({ matrix: m, contrast, lut }: Grade): string[] {
+  const n = (v: number) => v.toFixed(5);
+  const slope = (channel: string) => `${channel}='clip((val-127.5)*${n(contrast)}+127.5,0,255)'`;
+  return [
+    `colorchannelmixer=rr=${n(m[0])}:rg=${n(m[1])}:rb=${n(m[2])}:gr=${n(m[3])}:gg=${n(m[4])}:gb=${n(m[5])}:br=${n(m[6])}:bg=${n(m[7])}:bb=${n(m[8])}`,
+    ...(contrast !== 1 ? [`lutrgb=${['r', 'g', 'b'].map(slope).join(':')}`] : []),
+    ...(lut ? [`lut3d=file='${filterPath(lutPath(lut))}':interp=trilinear`] : []),
+  ];
+}
+
 // First pass of loudnorm: measures the finished mix so the second pass can apply one linear gain
 // (single-pass loudnorm rides the level up and down through the clip).
 async function measureLoudness(inputs: string[], mix: string, length: number, control: JobControl): Promise<string | null> {
@@ -311,6 +342,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     `scale=${output.width}:${output.height}:flags=lanczos`,
     'setsar=1',
     ...(req.fps ? [`fps=${req.fps}`] : []),
+    ...(req.grade ? gradeFilters(req.grade) : []),
   ];
 
   try {

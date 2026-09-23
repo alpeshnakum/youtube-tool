@@ -422,3 +422,42 @@
   flex: 1;
   min-width: 0;
 }
+
+.co-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.co-tile {
+  height: 34px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.co-tile[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.co-lut {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.co-lut__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.84rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

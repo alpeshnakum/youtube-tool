@@ -4,7 +4,7 @@ import { mountMoments } from './moments.js';
 import { createStore } from './editor/store.js';
 import { createPreview, baseCrop } from './editor/preview.js';
 import { createTimeline } from './editor/timeline.js';
-import { mountShell, registerTool, runExportHooks } from './editor/shell.js';
+import { mountShell, registerExportHook, registerTool, runExportHooks } from './editor/shell.js';
 import { registerFormat } from './editor/format.js';
 import { mountPhone } from './editor/phone.js';
 import { openProject, mountProject } from './editor/project.js';
@@ -15,6 +15,7 @@ import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
 import { mountShortcuts } from './editor/shortcuts.js';
 import { createBatch } from './editor/batch.js';
+import { DEFAULT_COLOR, registerColor } from './editor/color.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -84,6 +85,7 @@ async function init() {
       texts: [],
       meta: EMPTY_META,
       progress: DEFAULT_PROGRESS,
+      color: DEFAULT_COLOR,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
       view: 'basic',
@@ -169,6 +171,7 @@ async function init() {
   registerText();
   registerPublish();
   registerOverlays();
+  registerExportHook(registerColor({ preview }));
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });
 
