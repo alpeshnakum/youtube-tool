@@ -1219,3 +1219,67 @@
     padding: 0 10px;
   }
 }
+
+/* ---------- keyboard shortcuts ---------- */
+
+.ed-keys {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(640px, calc(100vh - 48px));
+  padding: 20px 22px 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.ed-keys::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.ed-keys__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ed-keys h2 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.ed-keys h3 {
+  margin: 18px 0 8px;
+  color: var(--faint);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.ed-keys dl {
+  display: grid;
+  grid-template-columns: minmax(0, 210px) 1fr;
+  gap: 8px 18px;
+  font-size: 0.86rem;
+}
+
+.ed-keys dt {
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.ed-keys dd {
+  color: var(--muted);
+}
+
+.ed-keys kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 500 0.78rem "JetBrains Mono Variable", ui-monospace, monospace;
+  text-align: center;
+}

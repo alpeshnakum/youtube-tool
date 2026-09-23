@@ -794,5 +794,12 @@ export function mountCaptions(panel, ctx) {
       refresh();
     },
     requestRender: refresh,
+    // The caption under the playhead, split there.
+    splitAtPlayhead() {
+      const t = video.currentTime;
+      const segment = caps().segments.find((s) => s.start < t && s.end > t);
+      if (segment) split(segment.id);
+      else ctx.notify('No caption under the playhead to split.');
+    },
   };
 }

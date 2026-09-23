@@ -683,6 +683,8 @@ export function createTimeline({ root, store, video, player, duration, heatmap, 
     blocks,
     refresh: refreshAll,
     fit,
+    zoomIn: () => zoomTo(pps * 1.5),
+    zoomOut: () => zoomTo(pps / 1.5),
     syncPlayhead,
     start() {
       fit();

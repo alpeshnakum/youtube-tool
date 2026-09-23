@@ -13,6 +13,7 @@ import { registerText } from './editor/text.js';
 import { EMPTY_META, registerPublish } from './editor/publish.js';
 import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
+import { mountShortcuts } from './editor/shortcuts.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -182,30 +183,18 @@ async function init() {
   undoBtn.addEventListener('click', () => store.undo());
   redoBtn.addEventListener('click', () => store.redo());
 
-  // Space plays unless a keyboard user tabbed onto a control that Space activates.
-  let tabbing = false;
-  document.addEventListener('pointerdown', () => (tabbing = false), true);
-
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Tab') tabbing = true;
-    const typing = event.target.closest('input, textarea, select, [contenteditable="true"]');
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === 'z' || event.key === 'Z' || event.key === 'y')) {
-      if (typing && event.target.matches('input[type="text"], input:not([type]), textarea, [contenteditable="true"]')) return;
-      event.preventDefault();
-      if (event.key === 'y' || event.shiftKey) store.redo();
-      else store.undo();
-      syncHistory();
-      return;
-    }
-    const control = event.target.closest('button, [role="slider"], [role="switch"], .tl-block');
-    if (event.key === ' ' && !typing && !(control && tabbing)) {
-      event.preventDefault();
-      preview.togglePlay();
-      return;
-    }
-    if (event.key === 'Escape' && !typing && store.get().selection?.type) {
-      store.set({ selection: { type: null, id: null } }, { history: false });
-    }
+  mountShortcuts({
+    store,
+    preview,
+    video,
+    timeline,
+    setRange(from, to) {
+      setRange(from, to);
+      preview.seek(video.currentTime);
+    },
+    getCaptions: () => captions,
+    onHistory: syncHistory,
+    button: el('shortcuts'),
   });
 
   let ready = false;
