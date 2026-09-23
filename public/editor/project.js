@@ -2,7 +2,7 @@ import { newId, same } from './util.js';
 
 const VERSION = 1;
 const SAVE_DELAY = 500;
-const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta'];
+const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress'];
 const PREFS = ['quality', 'view', 'phoneUi'];
 const KEYS = [...CONTENT, ...PREFS];
 
@@ -11,7 +11,7 @@ const KEYS = [...CONTENT, ...PREFS];
 const PREFIX = (videoId) => `project:${videoId}:`;
 const storageKey = (videoId, id) => `${PREFIX(videoId)}${id}`;
 // A new project takes the look of the video's last one, never its content.
-const STYLE = ['aspect', 'output', 'quality', 'view', 'phoneUi'];
+const STYLE = ['aspect', 'output', 'quality', 'view', 'phoneUi', 'progress'];
 const pick = (state, keys) => Object.fromEntries(keys.filter((key) => key in state).map((key) => [key, state[key]]));
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const finite = (item, keys) => keys.every((key) => Number.isFinite(item[key]));
@@ -33,6 +33,7 @@ function sanitize(saved, defaults) {
     segments: listOf(captions.segments, validSegment),
   };
   state.texts = listOf(state.texts, validText);
+  state.progress = { ...defaults.progress, ...(isObject(state.progress) && state.progress) };
   const meta = isObject(state.meta) ? state.meta : {};
   state.meta = Object.fromEntries(Object.entries(defaults.meta).map(([key, value]) => [key, typeof meta[key] === 'string' ? meta[key] : value]));
   const audio = isObject(state.audio) ? state.audio : {};

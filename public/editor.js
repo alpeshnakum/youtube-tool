@@ -11,6 +11,7 @@ import { openProject, mountProject } from './editor/project.js';
 import { registerAudio } from './editor/audio.js';
 import { registerText } from './editor/text.js';
 import { EMPTY_META, registerPublish } from './editor/publish.js';
+import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
 
 const el = (id) => document.getElementById(id);
@@ -80,6 +81,7 @@ async function init() {
       captions: { segments: [], style: {}, applyToAll: true },
       texts: [],
       meta: EMPTY_META,
+      progress: DEFAULT_PROGRESS,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
       view: 'basic',
@@ -162,6 +164,7 @@ async function init() {
   registerAudio();
   registerText();
   registerPublish();
+  registerOverlays();
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });
 
