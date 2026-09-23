@@ -11,7 +11,7 @@ import { openProject, mountProject } from './editor/project.js';
 import { registerAudio } from './editor/audio.js';
 import { registerText } from './editor/text.js';
 import { EMPTY_META, exportFilename, exportSettings, registerPublish } from './editor/publish.js';
-import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
+import { DEFAULT_PROGRESS, DEFAULT_WATERMARK, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
 import { mountShortcuts } from './editor/shortcuts.js';
 import { createBatch } from './editor/batch.js';
@@ -86,6 +86,7 @@ async function init() {
       meta: EMPTY_META,
       progress: DEFAULT_PROGRESS,
       color: DEFAULT_COLOR,
+      watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
       view: 'basic',
@@ -170,7 +171,7 @@ async function init() {
   registerAudio();
   registerText();
   registerPublish();
-  registerOverlays();
+  registerOverlays({ preview });
   registerExportHook(registerColor({ preview }));
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });

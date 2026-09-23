@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, listAssets, readAssetSync, speechCurve, uploadAsset, videoWaveform } from './audio';
 import { filmstrip } from './filmstrip';
 import { lutExists, lutPath, saveLut } from './luts';
+import { imageExists, imagePath, saveImage } from './images';
 import { publicJob, startJob } from './jobs';
 import { HEIGHTS, isVideoId } from './shared';
 import { extractVideoId } from './youtube';
@@ -81,6 +82,22 @@ router.get('/api/luts/:id', (req, res) => {
     return;
   }
   res.type('text/plain').sendFile(lutPath(req.params.id));
+});
+
+router.post('/api/images', express.raw({ type: () => true, limit: '6mb' }), async (req, res) => {
+  try {
+    res.json(await saveImage(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)));
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.get('/api/images/:id', (req, res) => {
+  if (!imageExists(req.params.id)) {
+    res.status(404).json({ error: 'That image was not found.' });
+    return;
+  }
+  res.sendFile(imagePath(req.params.id), { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
 });
 
 router.post('/api/audio/upload', async (req, res) => {

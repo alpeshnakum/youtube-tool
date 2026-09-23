@@ -60,6 +60,8 @@ export function createPreview({ store, video, root }) {
   // Colour grade of the output picture: a canvas filter while drawing, then an optional pass over
   // the pixels (LUTs).
   let grade = { filter: 'none', apply: null };
+  // Drawn on the graded picture, under the captions (logos, stickers): fn(ctx, width, height, time).
+  const decorations = new Set();
   const frameHooks = new Set();
   const layoutHooks = new Set();
   const readyHooks = new Set();
@@ -144,6 +146,7 @@ export function createPreview({ store, video, root }) {
         );
         c.filter = 'none';
         grade.apply?.(c, picture.width, picture.height);
+        for (const fn of decorations) fn(c, picture.width, picture.height, video.currentTime);
       }
       return;
     }
@@ -346,6 +349,11 @@ export function createPreview({ store, video, root }) {
       grade = next;
       dirty = true;
     },
+    addDecoration(fn) {
+      decorations.add(fn);
+      dirty = true;
+    },
+    redraw: () => (dirty = true),
     isOutputView: () => frame === 'output',
     cropAt: (seconds) => cropAt(state(), source, seconds),
     onFrame: (fn) => frameHooks.add(fn),

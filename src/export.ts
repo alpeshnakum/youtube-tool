@@ -7,6 +7,7 @@ import { ensureSource } from './media';
 import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
 import { writeZip } from './zip';
 import { lutExists, lutPath } from './luts';
+import { imageExists, imagePath } from './images';
 import { ClipError } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
@@ -65,6 +66,15 @@ interface Grade {
   lut?: string;
 }
 
+// An image drawn over the picture (under the captions), placed in output pixels by the page.
+interface Logo {
+  image: string;
+  x: number;
+  y: number;
+  width: number;
+  opacity: number;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -81,6 +91,7 @@ export interface ExportRequest {
   fps: 30 | 60 | null;
   filename: string;
   grade?: Grade;
+  logos?: Logo[];
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -116,7 +127,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -152,6 +163,16 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   ) {
     throw new ClipError('Invalid colour settings.', 400);
   }
+  if (
+    logos !== undefined &&
+    (!Array.isArray(logos) ||
+      logos.length > 20 ||
+      !logos.every(
+        (l) => imageExists(l?.image) && [l.x, l.y].every(finite) && Number.isInteger(l.width) && l.width >= 2 && l.width <= 3840 && finite(l.opacity) && l.opacity >= 0 && l.opacity <= 1
+      ))
+  ) {
+    throw new ClipError('Invalid logo.', 400);
+  }
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -166,6 +187,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     quality,
     fps,
     grade,
+    logos,
     filename: safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`,
   };
 }
@@ -346,21 +368,33 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
   ];
 
   try {
+    let subtitles = '';
     if (req.ass) {
       const assFile = path.join(tempDir, 'captions.ass');
       await writeFile(assFile, req.ass);
       // `ass` shapes complex scripts (Devanagari conjuncts, joined Arabic/Urdu); `subtitles` uses
       // libass's simple shaper and breaks them.
-      filters.push(`ass='${filterPath(assFile)}':fontsdir='${filterPath(FONTS_DIR)}'`);
+      subtitles = `ass='${filterPath(assFile)}':fontsdir='${filterPath(FONTS_DIR)}'`;
     }
 
     const length = req.end - req.start;
     const { audio } = req;
     // Track inputs are cut short so a long file is not decoded past the part the mix uses.
+    const logos = req.logos ?? [];
     const inputs = [
       '-ss', String(req.start), '-to', String(req.end), '-i', source,
       ...(audio?.tracks ?? []).flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
+      ...logos.flatMap((l) => ['-i', imagePath(l.image)]),
     ];
+    // Logos go over the graded picture and under the captions; each image input is one frame
+    // that overlay keeps showing to the end.
+    const firstLogo = 1 + (audio?.tracks.length ?? 0);
+    const video = [`[0:v]${filters.join(',')}[p0]`];
+    logos.forEach((l, i) => {
+      video.push(`[${firstLogo + i}:v]scale=${l.width}:-2,format=rgba,colorchannelmixer=aa=${l.opacity.toFixed(3)}[l${i}]`);
+      video.push(`[p${i}][l${i}]overlay=x=${Math.round(l.x)}:y=${Math.round(l.y)}:eval=init[p${i + 1}]`);
+    });
+    video.push(`[p${logos.length}]${subtitles || 'null'}[v]`);
     const ducked = audio && !audio.original.muted && audio.tracks.some((t) => t.duckDb < 0);
     const speech = ducked ? await speechCurve(req.videoId, req.start, req.end) : [];
     const mix = audio ? audioGraph(audio, length, 'mix', speech) : '[0:a]anull[mix]';
@@ -372,7 +406,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
 
     // Long reframe expressions go through a file: one argv string is capped at 128 KB on Linux.
     const filterFile = path.join(tempDir, 'filter.txt');
-    await writeFile(filterFile, `[0:v]${filters.join(',')}[v];${mix};[mix]${level}[a]`);
+    await writeFile(filterFile, `${video.join(';')};${mix};[mix]${level}[a]`);
 
     const { filename } = req;
     const file = path.join(tempDir, 'export.mp4');
