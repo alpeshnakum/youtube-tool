@@ -4,6 +4,9 @@ import express, { Router } from 'express';
 import { youtubeCaptions } from './captions';
 import { publicJob, startJob } from './jobs';
 import { toolStatus, transcribe, validateTranscribe } from './whisper';
+import { TRANSLATE_TO, translateLines } from './moments';
+import { makeTempDir } from './shared';
+import { writeFile } from 'node:fs/promises';
 import { isVideoId } from './shared';
 import { ClipError } from './ytdlp';
 
@@ -38,6 +41,23 @@ router.post('/api/captions/transcribe', (req, res) => {
   } catch (error) {
     fail(res, error);
   }
+});
+
+router.post('/api/captions/translate', (req, res) => {
+  const { lines, target } = req.body ?? {};
+  if (!Array.isArray(lines) || !lines.length || lines.length > 2000 || !lines.every((l) => typeof l === 'string' && l.length <= 500) || !Object.hasOwn(TRANSLATE_TO, target)) {
+    res.status(400).json({ error: 'Invalid translation request.' });
+    return;
+  }
+  const job = startJob(async (control) => {
+    control.stage('Translating');
+    const translated = await translateLines(lines, target, control.progress, control.signal);
+    const tempDir = await makeTempDir('translate');
+    const file = path.join(tempDir, 'lines.json');
+    await writeFile(file, JSON.stringify(translated));
+    return { file, filename: 'lines.json', tempDir };
+  });
+  res.status(202).json(publicJob(job));
 });
 
 // JASSUB ships as ES modules with bare imports, in the page and in its worker (where no import

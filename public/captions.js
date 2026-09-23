@@ -27,6 +27,20 @@ const LANGUAGES = [
   ['ko', 'Korean'],
 ];
 
+// Targets the bundled fonts can draw (Latin, Devanagari, Urdu); the server holds the same list.
+const TRANSLATE_TO = [
+  ['en', 'English'],
+  ['es', 'Spanish'],
+  ['pt', 'Portuguese'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['it', 'Italian'],
+  ['id', 'Indonesian'],
+  ['tr', 'Turkish'],
+  ['hi', 'Hindi'],
+  ['ur', 'Urdu'],
+];
+
 const ANIMATIONS = [
   ['none', 'None'],
   ['fade', 'Fade'],
@@ -423,6 +437,14 @@ export function mountCaptions(panel, ctx) {
   const vocals = el('input', { type: 'checkbox' });
   const vocalsLabel = el('label', { className: 'cap-check', hidden: true }, [vocals, 'Song — isolate vocals first']);
   const setupHint = el('p', { className: 'cap-hint', hidden: true, textContent: 'Transcription needs whisper.cpp: run scripts/setup-captions.sh.' });
+  const translateTo = el(
+    'select',
+    { className: 'cap-select', ariaLabel: 'Translate captions to' },
+    TRANSLATE_TO.map(([value, label]) => el('option', { value, textContent: label }))
+  );
+  const translateBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Translate' });
+  const translateCancel = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Cancel', hidden: true });
+  const translateRow = el('div', { className: 'cap-row', hidden: true, title: 'Machine translation by the local AI model: check it before posting.' }, [translateTo, translateBtn, translateCancel]);
 
   const count = el('span', { className: 'cap-count' });
   const addBtn = el('button', { type: 'button', className: 'cap-link', textContent: '+ Add', title: 'Add a caption at the playhead' });
@@ -442,6 +464,7 @@ export function mountCaptions(panel, ctx) {
       el('div', { className: 'cap-row' }, [language, transcribeBtn, cancelBtn]),
       vocalsLabel,
       setupHint,
+      translateRow,
       status,
     ]),
     el('div', { className: 'cap-head' }, [count, addBtn, styleBtn, srtBtn, vttBtn]),
@@ -615,6 +638,7 @@ export function mountCaptions(panel, ctx) {
   function setBusy(value) {
     busy = value;
     youtubeBtn.disabled = value;
+    translateBtn.disabled = value;
     transcribeBtn.disabled = value || transcribeBtn.dataset.unavailable === 'true';
     syncRegenerate();
   }
@@ -671,6 +695,49 @@ export function mountCaptions(panel, ctx) {
       setBusy(false);
     }
   }
+
+  // The clip's captions get new words in place: same times and styles; word timings are dropped
+  // (they belonged to the old words) and re-estimated from word lengths.
+  async function translate() {
+    if (busy) return;
+    const { range } = store.get();
+    const targets = caps().segments.filter((s) => inClip(s, range));
+    if (!targets.length) {
+      setStatus('No captions in the clip to translate.');
+      return;
+    }
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    translateCancel.addEventListener('click', cancel, { once: true });
+    translateCancel.hidden = false;
+    setBusy(true);
+    try {
+      const job = await runJob('/api/captions/translate', ({ stage, progress }) => setStatus(`${stage} ${Math.round(progress * 100)}%`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines: targets.map((s) => s.text), target: translateTo.value }),
+        signal: abort.signal,
+      });
+      const response = await fetch(`/api/jobs/${job.id}/file`);
+      if (!response.ok) throw new Error('The translation expired. Translate again.');
+      const lines = await response.json();
+      const byId = new Map(targets.map((s, i) => [s.id, lines[i]]));
+      setSegments(caps().segments.map(({ words, ...s }) => (byId.has(s.id) ? { ...s, text: byId.get(s.id).replace(/\s+/g, ' ').trim() } : { ...s, words })));
+      setStatus(`Translated ${targets.length} captions to ${translateTo.selectedOptions[0].textContent} (machine translation; Undo brings the originals back).`);
+    } catch (error) {
+      setStatus(isAbort(error) ? 'Translation cancelled.' : error.message || 'Translation failed.');
+    } finally {
+      translateCancel.removeEventListener('click', cancel);
+      translateCancel.hidden = true;
+      setBusy(false);
+    }
+  }
+
+  translateBtn.addEventListener('click', translate);
+  fetch('/api/moments/status')
+    .then((r) => r.json())
+    .then((ai) => (translateRow.hidden = !ai.available))
+    .catch(() => {});
 
   youtubeBtn.addEventListener('click', fetchYoutube);
   transcribeBtn.addEventListener('click', transcribe);

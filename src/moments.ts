@@ -283,3 +283,63 @@ export async function clipMeta(videoTitle: string, text: string, signal?: AbortS
     hashtags: [...new Set(hashtags)].slice(0, 8),
   };
 }
+
+// Caption translation stays on scripts the bundled fonts cover (Latin, Devanagari, Urdu).
+export const TRANSLATE_TO: Record<string, string> = {
+  en: 'English',
+  es: 'Spanish',
+  pt: 'Portuguese',
+  fr: 'French',
+  de: 'German',
+  it: 'Italian',
+  id: 'Indonesian',
+  tr: 'Turkish',
+  hi: 'Hindi (Devanagari script)',
+  ur: 'Urdu (Arabic script)',
+};
+
+const CHUNK_LINES = 25;
+
+// Line by line, so every caption keeps its own timing. The small model sometimes answers out of
+// order, so each line comes back with its number and is put back in place by it.
+export async function translateLines(lines: string[], target: string, onProgress: (f: number) => void, signal: AbortSignal): Promise<string[]> {
+  const language = TRANSLATE_TO[target];
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += CHUNK_LINES) {
+    const chunk = lines.slice(i, i + CHUNK_LINES);
+    const parsed = (await ollamaJson(
+      [
+        {
+          role: 'system',
+          content: `You are a professional subtitle translator. Translate video captions into ${language}. Output ${language} only, in its native script, in a casual spoken tone, about as short as the original. Never merge, split or skip lines.`,
+        },
+        {
+          role: 'user',
+          content: `Translate each of these ${chunk.length} caption lines into ${language}, keeping each line's number:\n${chunk.map((line, j) => `${j + 1}. ${line}`).join('\n')}`,
+        },
+      ],
+      {
+        type: 'object',
+        properties: {
+          lines: {
+            type: 'array',
+            minItems: chunk.length,
+            maxItems: chunk.length,
+            items: { type: 'object', properties: { n: { type: 'integer' }, text: { type: 'string' } }, required: ['n', 'text'] },
+          },
+        },
+        required: ['lines'],
+      },
+      signal
+    )) as { lines?: { n?: unknown; text?: unknown }[] };
+    const byNumber = new Map<number, string>();
+    for (const item of Array.isArray(parsed.lines) ? parsed.lines : []) {
+      const text = String(item?.text ?? '').replace(/^\s*\d+[.)]\s*/, '').trim();
+      if (Number.isInteger(item?.n) && text) byNumber.set(Number(item.n), text);
+    }
+    // A line the model dropped keeps its original words rather than shifting the rest.
+    out.push(...chunk.map((line, j) => byNumber.get(j + 1) ?? line));
+    onProgress(out.length / lines.length);
+  }
+  return out;
+}
