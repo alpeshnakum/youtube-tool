@@ -1,6 +1,7 @@
 import { PAD_BOTTOM, PAD_TOP, curve, drawMiniHeat, gradient, heatPoints, ramp } from './heat.js';
 import { formatTime, parseTime } from './time.js';
 import { isAbort, runJob, saveJobFile } from './jobs.js';
+import { listProjects, projectLabel } from './editor/project.js';
 import { CATEGORIES, mountFinder, sourceNote } from './moments.js';
 
 const el = (id) => document.getElementById(id);
@@ -877,6 +878,7 @@ function render() {
   emptyFind.hidden = emptyTrim.hidden;
   peaksFind.hidden = emptyTrim.hidden;
   resetMoments();
+  renderProjects();
 
   if (hasHeatmap) {
     const top = data.heatmap.reduce((a, b) => (b.intensity > a.intensity ? b : a));
@@ -900,6 +902,21 @@ function render() {
   }
 
   result.hidden = false;
+}
+
+// Clips already started in the editor for this video, newest first.
+function renderProjects() {
+  const box = el('video-projects');
+  for (const link of box.querySelectorAll('a')) link.remove();
+  const projects = listProjects(data.videoId).slice(0, 6);
+  for (const p of projects) {
+    const link = document.createElement('a');
+    link.className = 'chip';
+    link.href = `/editor.html?v=${encodeURIComponent(data.videoId)}&p=${p.id}`;
+    link.textContent = projectLabel(p);
+    box.append(link);
+  }
+  box.hidden = projects.length === 0;
 }
 
 /* ---------- suggestions + search ---------- */

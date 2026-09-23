@@ -73,6 +73,13 @@ export function listProjects(videoId) {
   return projects.sort((a, b) => b.savedAt - a.savedAt);
 }
 
+// What a project is called in lists: its Publish title, else the clip's times.
+export function projectLabel(project) {
+  const t = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const { meta, range } = project.state;
+  return meta?.title?.trim() || (range ? `Clip ${t(range.start)}–${t(range.end)}` : 'Untitled clip');
+}
+
 export function deleteProject(videoId, id) {
   try {
     localStorage.removeItem(storageKey(videoId, id));
@@ -83,11 +90,11 @@ export function deleteProject(videoId, id) {
 // remembers the section it was opened from: the same section again (reload, or Edit on the same
 // peak) reopens that project; a different section starts a new one, so captions, texts and music
 // placed for one part of the video never land on another.
-export function openProject({ videoId, defaults, urlRange, duration, projectId }) {
+export function openProject({ videoId, defaults, urlRange, duration, projectId, fresh = false }) {
   const projects = listProjects(videoId);
-  const saved =
-    (projectId && projects.find((p) => p.id === projectId)) ||
-    (urlRange ? projects.find((p) => same(p.openedFrom, urlRange)) : projects[0]);
+  const saved = fresh
+    ? null
+    : (projectId && projects.find((p) => p.id === projectId)) || (urlRange ? projects.find((p) => same(p.openedFrom, urlRange)) : projects[0]);
 
   if (!saved) {
     const last = projects[0] && sanitize(projects[0].state, defaults);
@@ -103,9 +110,11 @@ export function openProject({ videoId, defaults, urlRange, duration, projectId }
 
 export function mountProject(project, { store, stage, header, seek }) {
   const { videoId, defaults, openedFrom, id } = project;
+  // The id goes into the URL so a reload reopens this project; "new" has done its job.
   const url = new URL(location.href);
-  if (url.searchParams.get('p') !== id) {
+  if (url.searchParams.get('p') !== id || url.searchParams.has('new')) {
     url.searchParams.set('p', id);
+    url.searchParams.delete('new');
     history.replaceState(history.state, '', url);
   }
   const indicator = document.createElement('span');

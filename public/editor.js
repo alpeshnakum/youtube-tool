@@ -7,7 +7,7 @@ import { createTimeline } from './editor/timeline.js';
 import { mountShell, registerExportHook, registerTool, runExportHooks } from './editor/shell.js';
 import { registerFormat } from './editor/format.js';
 import { mountPhone } from './editor/phone.js';
-import { openProject, mountProject } from './editor/project.js';
+import { deleteProject, listProjects, openProject, mountProject, projectLabel } from './editor/project.js';
 import { registerAudio } from './editor/audio.js';
 import { registerText } from './editor/text.js';
 import { EMPTY_META, exportFilename, exportSettings, registerPublish } from './editor/publish.js';
@@ -73,6 +73,7 @@ async function init() {
     duration,
     urlRange: params.has('start') ? { start: s, end: e } : null,
     projectId: /^[0-9a-f]{16}$/.test(params.get('p') ?? '') ? params.get('p') : null,
+    fresh: params.has('new'),
     defaults: {
       videoId,
       quality: 1080,
@@ -275,9 +276,77 @@ async function init() {
   });
 
   mountProject(project, { store, stage: preview.stage, header: document.querySelector('.ed-top'), seek: preview.seek });
+  mountProjectMenu(project.id, store);
   preview.start();
   timeline.start();
   syncHistory();
+}
+
+// Header menu: this video's other projects, a new one for the same section, delete (asks twice).
+function mountProjectMenu(currentId, store) {
+  const button = el('projects');
+  const pop = el('projects-pop');
+  const open = (url) => (location.href = url);
+
+  function render() {
+    const list = listProjects(videoId);
+    pop.replaceChildren();
+    for (const p of list) {
+      const row = document.createElement('div');
+      row.className = 'pj-item';
+      row.setAttribute('aria-current', String(p.id === currentId));
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'pj-open';
+      go.innerHTML = '<strong></strong><small></small>';
+      go.querySelector('strong').textContent = projectLabel(p);
+      go.querySelector('small').textContent = `${p.id === currentId ? 'Open now · ' : ''}saved ${new Date(p.savedAt).toLocaleString()}`;
+      go.addEventListener('click', () => p.id !== currentId && open(`/editor.html?v=${videoId}&p=${p.id}`));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'pj-del';
+      del.textContent = 'Delete';
+      del.addEventListener('click', () => {
+        if (del.dataset.armed !== 'true') {
+          del.dataset.armed = 'true';
+          del.textContent = 'Sure?';
+          return;
+        }
+        deleteProject(videoId, p.id);
+        if (p.id === currentId) open(`/editor.html?v=${videoId}&new`);
+        else render();
+      });
+      row.append(go, del);
+      pop.append(row);
+    }
+    if (!list.length) {
+      const empty = document.createElement('p');
+      empty.className = 'ed-hint';
+      empty.textContent = 'This clip is saved as soon as you change something.';
+      pop.append(empty);
+    }
+    const fresh = document.createElement('button');
+    fresh.type = 'button';
+    fresh.className = 'btn btn--sm btn--ghost';
+    fresh.textContent = 'New project from this section';
+    fresh.addEventListener('click', () => {
+      const { start, end } = store.get().range;
+      open(`/editor.html?v=${videoId}&start=${start}&end=${end}&new`);
+    });
+    pop.append(fresh);
+  }
+
+  button.addEventListener('click', () => {
+    pop.hidden = !pop.hidden;
+    button.setAttribute('aria-expanded', String(!pop.hidden));
+    if (!pop.hidden) render();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!pop.hidden && !event.target.closest('#projects, #projects-pop')) {
+      pop.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+    }
+  });
 }
 
 init();
