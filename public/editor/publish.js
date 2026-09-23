@@ -1,5 +1,5 @@
 import { isAbort, runJob, saveJobFile } from '../jobs.js';
-import { baseCrop } from './preview.js';
+import { baseCrop, splitCrops } from './preview.js';
 import { registerTool, runExportHooks } from './shell.js';
 import { el, newId } from './util.js';
 
@@ -84,6 +84,10 @@ async function renderCover({ state, preview, captions, videoId, videoTitle, time
     stickers: (state.stickers ?? []).filter((s) => time - state.range.start >= s.start && time - state.range.start < s.end).map((s) => ({ ...s, start: 0, end: 1 })),
   };
   const body = { videoId, height: state.quality, start: time, end: time + 1, still: time, crop, output, filename: `${exportFilename(state, videoTitle).replace(/ \d+x\d+\.mp4$/, '')} ${thumbnail ? 'thumbnail' : 'cover'}` };
+  if (state.split && !thumbnail) {
+    const [top, bottom] = splitCrops(state, preview.getSource());
+    body.split = { top, bottom };
+  }
   const ass = captions?.assFor(cover);
   if (ass) body.ass = ass;
   await runExportHooks(body, cover);

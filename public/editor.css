@@ -1365,3 +1365,12 @@
 .pj-del[data-armed="true"] {
   color: #ff6b81;
 }
+
+.ed-follow {
+  margin-top: 10px;
+  justify-content: space-between;
+}
+
+.ed-follow select {
+  text-align: right;
+}

@@ -2,7 +2,7 @@ import { isAbort, runJob, saveJobFile } from './jobs.js';
 import { mountCaptions } from './captions.js';
 import { mountMoments } from './moments.js';
 import { createStore } from './editor/store.js';
-import { createPreview, baseCrop } from './editor/preview.js';
+import { createPreview, baseCrop, splitCrops } from './editor/preview.js';
 import { createTimeline } from './editor/timeline.js';
 import { mountShell, registerExportHook, registerTool, runExportHooks } from './editor/shell.js';
 import { registerFormat } from './editor/format.js';
@@ -92,6 +92,7 @@ async function init() {
       punches: [],
       stickers: [],
       cuts: [],
+      split: null,
       watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
@@ -250,8 +251,13 @@ async function init() {
       ...exportSettings(),
       filename: exportFilename(state, meta.title),
     };
-    if (state.keyframes) body.keyframes = state.keyframes;
-    if (state.punches.length) body.punches = state.punches;
+    if (state.split) {
+      const [top, bottom] = splitCrops(state, preview.getSource());
+      body.split = { top, bottom };
+    } else {
+      if (state.keyframes) body.keyframes = state.keyframes;
+      if (state.punches.length) body.punches = state.punches;
+    }
     if (state.cuts.length) body.cuts = state.cuts;
     const ass = captions?.assForExport();
     if (ass) body.ass = ass;

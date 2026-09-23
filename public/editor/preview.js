@@ -26,6 +26,13 @@ function punched(crop, punches, t) {
   return { x: crop.x + (crop.w * (1 - 1 / p.s)) / 2, y: crop.y + (crop.h * (1 - 1 / p.s)) / 2, w: crop.w / p.s, h: crop.h / p.s };
 }
 
+// Split layout: the top and bottom crops, each shaped like half of the output.
+export function splitCrops(state, source) {
+  const { split, output } = state;
+  const half = { width: output.width, height: output.height / 2 };
+  return [split.top, split.bottom].map((center) => baseCrop({ output: half, zoom: split.zoom, center }, source));
+}
+
 export function cropAt(state, source, seconds) {
   const crop = baseCrop(state, source);
   const { keyframes, punches } = state;
@@ -144,17 +151,12 @@ export function createPreview({ store, video, root }) {
     if (frame === 'output') {
       if (video.readyState >= 2) {
         c.filter = grade.filter;
-        c.drawImage(
-          video,
-          crop.x * video.videoWidth,
-          crop.y * video.videoHeight,
-          crop.w * video.videoWidth,
-          crop.h * video.videoHeight,
-          0,
-          0,
-          picture.width,
-          picture.height
-        );
+        const parts = state().split
+          ? splitCrops(state(), source).map((part, i) => [part, i * Math.round(picture.height / 2), i ? picture.height - Math.round(picture.height / 2) : Math.round(picture.height / 2)])
+          : [[crop, 0, picture.height]];
+        for (const [part, top, height] of parts) {
+          c.drawImage(video, part.x * video.videoWidth, part.y * video.videoHeight, part.w * video.videoWidth, part.h * video.videoHeight, 0, top, picture.width, height);
+        }
         c.filter = 'none';
         grade.apply?.(c, picture.width, picture.height);
         for (const fn of decorations) fn(c, picture.width, picture.height, video.currentTime);
@@ -214,12 +216,45 @@ export function createPreview({ store, video, root }) {
     fullscreenBtn.setAttribute('aria-pressed', String(document.fullscreenElement === root));
   });
 
+  // Split layout: dragging the top or bottom half moves that half's picture.
+  function dragSplit(event) {
+    const rect = box.getBoundingClientRect();
+    const key = event.clientY - rect.top < rect.height / 2 ? 'top' : 'bottom';
+    const [top, bottom] = splitCrops(state(), source);
+    const part = key === 'top' ? top : bottom;
+    const startCenter = state().split[key];
+    const from = { x: event.clientX, y: event.clientY };
+    let moved = false;
+    const move = (e) => {
+      moved = true;
+      const center = {
+        x: clamp(startCenter.x - ((e.clientX - from.x) / rect.width) * part.w, part.w / 2, 1 - part.w / 2),
+        y: clamp(startCenter.y - ((e.clientY - from.y) / (rect.height / 2)) * part.h, part.h / 2, 1 - part.h / 2),
+      };
+      store.set({ split: { ...state().split, [key]: center } }, { history: false });
+    };
+    const up = (e) => {
+      box.releasePointerCapture(e.pointerId);
+      box.removeEventListener('pointermove', move);
+      box.removeEventListener('pointerup', up);
+      box.removeEventListener('pointercancel', up);
+      if (moved) store.commit();
+    };
+    box.addEventListener('pointermove', move);
+    box.addEventListener('pointerup', up);
+    box.addEventListener('pointercancel', up);
+  }
+
   // Output view drags the picture under a fixed frame; full-frame view drags the frame itself.
   box.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     box.setPointerCapture(event.pointerId);
     store.set({ selection: { type: 'video', id: null } }, { history: false });
+    if (state().split && frame === 'output') {
+      dragSplit(event);
+      return;
+    }
     const current = cropAt(state(), source, video.currentTime);
     const startCenter = state().keyframes ? { x: current.x + current.w / 2, y: current.y + current.h / 2 } : state().center;
     let drop = null;

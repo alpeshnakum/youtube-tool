@@ -1,7 +1,7 @@
 import { parseTime } from '../time.js';
 import { runJob } from '../jobs.js';
-import { autoReframe } from '../reframe.js';
-import { baseCrop } from './preview.js';
+import { autoReframe, findTwoPeople, speakerReframe } from '../reframe.js';
+import { baseCrop, splitCrops } from './preview.js';
 import { clock } from './timeline.js';
 import { registerTool, registerInspector } from './shell.js';
 
@@ -36,6 +36,7 @@ const REFRAME_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 export function registerFormat({ store, preview, video, duration, setRange }) {
   const videoId = store.get().videoId;
   let reframing = null;
+  let followSpeaker = false;
   let ready = false;
   let progressText = '';
   const reframeUis = new Set();
@@ -93,7 +94,8 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
     const crop = baseCrop(state(), source());
 
     try {
-      const result = await autoReframe({
+      const reframe = followSpeaker ? speakerReframe : autoReframe;
+      const result = await reframe({
         src: await detectionSource(controller.signal),
         start: range.start,
         end: range.end,
@@ -189,7 +191,14 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
           </button>
           <button data-f="cancel" class="btn btn--sm btn--ghost" type="button" hidden>Cancel</button>
         </div>
+        <label class="field ed-follow"><span>Follow</span><select data-f="follow"><option value="face">The main face</option><option value="speaker">Whoever is talking</option></select></label>
         <p data-f="note" class="ed-note" hidden></p>
+        <h3 class="ed-sub">Layout</h3>
+        <div class="ed-seg" role="group" aria-label="Layout">
+          <button type="button" data-layout="single" aria-pressed="true">One shot</button>
+          <button type="button" data-layout="split" aria-pressed="false">Split · two people</button>
+        </div>
+        <p data-f="split-note" class="ed-hint">Split stacks two people, one above the other; drag either half to adjust it.</p>
         <h3 class="ed-sub">Clip edges</h3>
         <button data-f="snap" class="field field--btn ed-snap" type="button">
           <span class="spinner" aria-hidden="true"></span>
@@ -305,10 +314,44 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
       });
 
       reframeBtn.addEventListener('click', runReframe);
+      f('follow').addEventListener('change', () => (followSpeaker = f('follow').value === 'speaker'));
+
+      // Split: finds the two people of the clip and centres each half on one of them.
+      const layoutButtons = [...panel.querySelectorAll('[data-layout]')];
+      const splitNote = f('split-note');
+      async function useSplit() {
+        const { range } = state();
+        splitNote.textContent = 'Looking for two people…';
+        try {
+          const people = await findTwoPeople({ src: await detectionSource(new AbortController().signal), start: range.start, end: range.end });
+          const half = { width: state().output.width, height: state().output.height / 2 };
+          const base = baseCrop({ output: half, zoom: 1, center: { x: 0.5, y: 0.5 } }, source());
+          const faceH = people ? (people[0].h + people[1].h) / 2 : 0.2;
+          const zoom = Math.min(3, Math.max(1, base.h / (faceH * 3)));
+          const at = (p) => ({ x: p.x, y: p.y + (base.h / zoom) * 0.1 });
+          const [top, bottom] = people ? people.map(at) : [{ x: 0.3, y: 0.5 }, { x: 0.7, y: 0.5 }];
+          store.set({ split: { top, bottom, zoom }, keyframes: null, punches: [] });
+          splitNote.textContent = people ? 'Each half is centred on one person; drag either half to adjust it.' : 'Could not find two people; the halves show the left and right of the frame. Drag them into place.';
+        } catch (error) {
+          splitNote.textContent = error.message || 'Could not look for faces.';
+        }
+      }
+      for (const button of layoutButtons) {
+        button.addEventListener('click', () => {
+          if (button.dataset.layout === 'split' && !state().split) useSplit();
+          if (button.dataset.layout === 'single' && state().split) store.set({ split: null });
+        });
+      }
+      const renderLayout = () => {
+        for (const button of layoutButtons) button.setAttribute('aria-pressed', String(button.dataset.layout === (state().split ? 'split' : 'single')));
+        reframeBtn.disabled = Boolean(reframing) || !ready || Boolean(state().split);
+      };
+      store.subscribe((next, prev) => next.split !== prev.split && renderLayout());
+      renderLayout();
       cancelBtn.addEventListener('click', () => cancelReframe());
 
       reframeUis.add(() => {
-        reframeBtn.disabled = Boolean(reframing) || !ready;
+        reframeBtn.disabled = Boolean(reframing) || !ready || Boolean(state().split);
         reframeBtn.classList.toggle('is-busy', Boolean(reframing));
         cancelBtn.hidden = !reframing;
         reframeLabel.textContent = reframing ? progressText : 'Auto reframe';

@@ -2,7 +2,7 @@ import { newId, same } from './util.js';
 
 const VERSION = 1;
 const SAVE_DELAY = 500;
-const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches', 'stickers', 'cuts'];
+const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches', 'stickers', 'cuts', 'split'];
 const PREFS = ['quality', 'view', 'phoneUi'];
 const KEYS = [...CONTENT, ...PREFS];
 
@@ -35,6 +35,8 @@ function sanitize(saved, defaults) {
   state.texts = listOf(state.texts, validText);
   state.punches = listOf(state.punches, (p) => isObject(p) && finite(p, ['t', 'd', 's']));
   state.cuts = listOf(state.cuts, (c) => isObject(c) && finite(c, ['start', 'end']));
+  const split = state.split;
+  state.split = isObject(split) && isObject(split.top) && isObject(split.bottom) && finite(split.top, ['x', 'y']) && finite(split.bottom, ['x', 'y']) && Number.isFinite(split.zoom) ? split : null;
   state.stickers = listOf(state.stickers, (s) => isObject(s) && s.id != null && typeof s.image === 'string' && finite(s, ['start', 'end', 'x', 'y', 'size', 'ratio']));
   state.progress = { ...defaults.progress, ...(isObject(state.progress) && state.progress) };
   state.color = { ...defaults.color, ...(isObject(state.color) && state.color) };

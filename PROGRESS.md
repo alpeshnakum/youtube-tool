@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 3 item 25 (active speaker + split-screen)
+**Next up:** Tier 3 item 26 (speaker diarization)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -308,7 +308,7 @@ cannot be made to work is listed with the reason instead of committed.
 
 ### Tier 3
 - ✅ 24. **Cuts** tool (`public/editor/cuts.js`, rail order 12) + *Cuts* timeline track (drag to adjust, Delete brings one back): *Remove pauses* over 0.4 / 0.6 / 1 s (`GET /api/silences`: silencedetect with the floor 30 dB under the clip's peak, 0.12 s padding kept), *Remove “um” and “uh”* (filler words in the caption word timings), and **edit by text** — the clip's words as buttons: click cuts a word, click again keeps it, Shift-click cuts a run. Saved as `cuts:[{start,end}]` (clip time, merged). Preview steps over cut stretches while playing. Export lays everything out on the clip timeline, then trims the kept stretches from the finished picture *and* mix in pairs and joins them with one `concat` (video `select` drifts a frame per cut; `aselect` passes every frame in ffmpeg 8.0). Captions, texts, stickers and music are cut along with the picture. Verified: 38 cuts → video 17.44 s / audio 17.46 s (expected 17.46) in 4 s; headless: 3 pauses + 1 word = 4 cuts (2.92 s), preview never plays inside a cut, export 27.12 / 27.13 s vs 27.08 expected
-- ⬜ 25. Active speaker + split-screen
+- ✅ 25. Format → *Follow: whoever is talking* for Auto reframe (`speakerReframe`): faces from the face detector every 0.25 s, mouth movement from the MediaPipe **Face Landmarker** `jawOpen` blendshape (`public/models/face_landmarker.task`, 3.7 MB, fetched by `setup-reframe.sh`), faces tracked by position; the crop follows the face whose jaw moves most over 1.5 s, switching only after another face clearly out-talks it for 1 s. **Layout → Split · two people**: finds the pair of faces seen together most often (a cut to a wide shot of one person makes a second track that never co-occurs), stacks them top/bottom with each half centred on one person and zoomed so a face is about a third of its height; drag either half to adjust. Export: `split` → `split` + two crops scaled to half height + `vstack` in place of crop/scale (reframe keyframes and punch-ins don't apply in split). Covers follow the split. Verified headless on a podcast two-shot (Raj Shamani × Diljit, 360p): speaker reframe 6 keyframes in 6 s; split → host at x 0.25 on top, guest at 0.74 below; split export frame vs preview mean diff 5.0. Limit: a face the landmarker cannot read (mic in front of the mouth) counts as silent
 - ⬜ 26. Speaker diarization
 - ⬜ 27. Voiceover / dubbing (TTS)
 - ⬜ 28. Background removal

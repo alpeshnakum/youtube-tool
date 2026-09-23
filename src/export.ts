@@ -98,6 +98,12 @@ interface Cut {
   end: number;
 }
 
+// Two-person layout: two crops (fractions of the source) stacked, each half the output height.
+interface Split {
+  top: Crop;
+  bottom: Crop;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -119,6 +125,7 @@ export interface ExportRequest {
   still?: number;
   punches?: Punch[];
   cuts?: Cut[];
+  split?: Split;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -161,7 +168,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches, cuts } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches, cuts, split } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -223,6 +230,8 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   ) {
     throw new ClipError('Invalid zooms.', 400);
   }
+  const cropOk = (c: Crop | undefined) => Boolean(c) && [c!.x, c!.y, c!.w, c!.h].every(fraction) && c!.w > 0 && c!.h > 0;
+  if (split !== undefined && !(cropOk(split?.top) && cropOk(split?.bottom))) throw new ClipError('Invalid split layout.', 400);
   const length = end - start;
   if (
     cuts !== undefined &&
@@ -248,6 +257,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     still,
     punches: punches?.length ? punches : undefined,
     cuts: cuts?.length ? mergeCuts(cuts, length) : undefined,
+    split,
     filename: (safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`).replace(/\.mp4$/, still === undefined ? '.mp4' : '.png'),
   };
 }
@@ -459,9 +469,14 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
   const zoom = punches.length
     ? `zoompan=z='${z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${output.width}x${output.height}:fps=${req.fps ?? (await probeFps(source))}`
     : `scale=${output.width}:${output.height}:flags=lanczos`;
+  // The split layout stacks two fixed crops, each scaled to half the output height.
+  const half = Math.round(output.height / 4) * 2;
+  const part = (c: Crop, h: number) => `crop=w=iw*${c.w.toFixed(5)}:h=ih*${c.h.toFixed(5)}:x=iw*${c.x.toFixed(5)}:y=ih*${c.y.toFixed(5)},scale=${output.width}:${h}:flags=lanczos,setsar=1`;
+  const head = req.split
+    ? `split[st][sb];[st]${part(req.split.top, half)}[vt];[sb]${part(req.split.bottom, output.height - half)}[vb];[vt][vb]vstack`
+    : `crop=w=iw*${crop.w.toFixed(5)}:h=ih*${crop.h.toFixed(5)}:x='${x}':y='${y}',${zoom}`;
   const filters = [
-    `crop=w=iw*${crop.w.toFixed(5)}:h=ih*${crop.h.toFixed(5)}:x='${x}':y='${y}'`,
-    zoom,
+    head,
     'setsar=1',
     ...(req.fps ? [`fps=${req.fps}`] : []),
     ...(req.grade ? gradeFilters(req.grade) : []),
