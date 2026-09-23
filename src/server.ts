@@ -7,7 +7,7 @@ import { cancelJob, discardJob, getJob, publicJob, startJob } from './jobs';
 import { ensureSource, serveMedia } from './media';
 import { HEIGHTS, isVideoId, resetTempRoot } from './shared';
 import { ClipError } from './ytdlp';
-import { type ExportRequest, renderExport, validateExport } from './export';
+import { type ExportRequest, renderBatch, renderExport, validateBatch, validateExport } from './export';
 import { router as captionRoutes } from './captionRoutes';
 import { router as momentRoutes } from './momentRoutes';
 import { router as editorRoutes } from './editorRoutes';
@@ -19,7 +19,7 @@ const app = express();
 const PREVIEW_MAX_SECONDS = 600;
 
 app.use(express.static(path.resolve(process.cwd(), 'public')));
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '20mb' }));
 app.use('/vendor/fonts/inter', express.static(path.resolve(process.cwd(), 'node_modules/@fontsource-variable/inter')));
 app.use('/vendor/fonts/jetbrains-mono', express.static(path.resolve(process.cwd(), 'node_modules/@fontsource-variable/jetbrains-mono')));
 app.use('/vendor/mediapipe', express.static(path.resolve(process.cwd(), 'node_modules/@mediapipe/tasks-vision')));
@@ -157,6 +157,16 @@ app.get('/api/source', (req, res) => {
     return { file, filename: `${videoId}_${height}p.mp4` };
   });
   res.status(202).json(publicJob(job));
+});
+
+app.post('/api/batch', (req, res) => {
+  try {
+    const batch = validateBatch(req.body ?? {});
+    res.status(202).json(publicJob(startJob((control) => renderBatch(batch, control))));
+  } catch (error) {
+    const status = error instanceof ClipError ? error.status : 400;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Invalid batch.' });
+  }
 });
 
 // Ranks a channel's or playlist's videos by how sharply viewers replay one part: no downloads,

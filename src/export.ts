@@ -5,6 +5,7 @@ import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureSource } from './media';
 import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
+import { writeZip } from './zip';
 import { ClipError } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
@@ -251,6 +252,48 @@ const filterPath = (file: string) => file.replace(/\\/g, '/').replace(/:/g, '\\:
 export function renderExport(req: ExportRequest, control: JobControl): Promise<JobResult> {
   control.stage('Waiting for the previous export');
   return limit(() => render(req, control), control.signal);
+}
+
+const MAX_BATCH = 20;
+
+export function validateBatch(body: { exports?: unknown; name?: unknown }): { exports: ExportRequest[]; name: string } {
+  const list = body.exports;
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_BATCH) throw new ClipError(`Send 1 to ${MAX_BATCH} clips.`, 400);
+  const exports = list.map((item) => validateExport(item ?? {}));
+  const name = (safeFilename(typeof body.name === 'string' ? body.name : undefined) ?? 'clips.mp4').replace(/\.mp4$/, '.zip');
+  return { exports, name };
+}
+
+// Several clips in one job, rendered one after another, handed over as one ZIP.
+export function renderBatch({ exports, name }: { exports: ExportRequest[]; name: string }, control: JobControl): Promise<JobResult> {
+  control.stage('Waiting for the previous export');
+  return limit(async () => {
+    const rendered: JobResult[] = [];
+    try {
+      for (const [i, req] of exports.entries()) {
+        const clip: JobControl = {
+          stage: (stage) => control.stage(`Clip ${i + 1}/${exports.length} · ${stage}`),
+          progress: (f) => control.progress(f),
+          signal: control.signal,
+        };
+        rendered.push(await render(req, clip));
+      }
+      control.stage('Packing the ZIP');
+      const tempDir = await makeTempDir('batch');
+      const file = path.join(tempDir, 'clips.zip');
+      // Two picks can share a title; the ZIP needs distinct names.
+      const seen = new Map<string, number>();
+      const entries = rendered.map((r) => {
+        const n = (seen.get(r.filename) ?? 0) + 1;
+        seen.set(r.filename, n);
+        return { name: n > 1 ? r.filename.replace(/\.mp4$/, ` (${n}).mp4`) : r.filename, file: r.file };
+      });
+      await writeZip(file, entries);
+      return { file, filename: name, tempDir };
+    } finally {
+      await Promise.all(rendered.map((r) => r.tempDir && rm(r.tempDir, { recursive: true, force: true })));
+    }
+  }, control.signal);
 }
 
 async function render(req: ExportRequest, control: JobControl): Promise<JobResult> {

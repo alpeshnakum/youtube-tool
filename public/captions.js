@@ -838,6 +838,8 @@ export function mountCaptions(panel, ctx) {
       update();
     },
     assForExport: () => buildAss(store.get(), layers),
+    // The same ASS for another version of the state (a batch clip with its own range).
+    assFor: (state) => buildAss(state, layers),
     getSegments: () => caps().segments.map(({ start, end, text }) => ({ start, end, text })),
     addAssLayer(getLayer) {
       layers.push(getLayer);

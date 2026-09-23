@@ -114,7 +114,7 @@ export function mountFinder({ root, videoId, duration, onResult, onError }) {
   return { run };
 }
 
-export function mountMoments({ panel, videoId, peaks, duration, getTranscript, setRange }) {
+export function mountMoments({ panel, videoId, peaks, duration, getTranscript, setRange, batch }) {
   panel.classList.add('moments');
   panel.innerHTML = `
     <div class="moments__head">
@@ -132,6 +132,19 @@ export function mountMoments({ panel, videoId, peaks, duration, getTranscript, s
     <ol class="moments__list moments__list--found" hidden></ol>
     <h3 class="moments__sub moments__sub--heat" hidden>Most replayed</h3>
     <ol class="moments__list moments__list--heat" hidden></ol>
+    <div class="moments__batch" hidden>
+      <h3 class="moments__sub">Batch export</h3>
+      <p class="moments__hint">Tick moments to render them all with this clip’s look (format, captions style, texts, music) into one ZIP.</p>
+      <label class="finder__opt"><input type="checkbox" data-b="reframe" /> <span>Auto reframe each clip</span></label>
+      <div class="ed-row">
+        <button class="btn btn--sm btn--primary" type="button" data-b="run" disabled>
+          <span class="spinner" aria-hidden="true"></span>
+          <span class="btn__label">Export 0 clips as ZIP</span>
+        </button>
+        <button class="btn btn--sm btn--ghost" type="button" data-b="cancel" hidden>Cancel</button>
+      </div>
+      <p class="moments__note" data-b="note" hidden></p>
+    </div>
   `;
   const suggestBtn = panel.querySelector('.moments__suggest');
   const suggestLabel = suggestBtn.querySelector('.btn__label');
@@ -141,7 +154,41 @@ export function mountMoments({ panel, videoId, peaks, duration, getTranscript, s
   const heatList = panel.querySelector('.moments__list--heat');
   const foundNote = panel.querySelector('.moments__note');
   const foundList = panel.querySelector('.moments__list--found');
+  const batchBox = panel.querySelector('.moments__batch');
+  const b = (name) => batchBox.querySelector(`[data-b="${name}"]`);
+  const batchLabel = b('run').querySelector('.btn__label');
+  const ticked = new Map();
   let running = null;
+  let batching = null;
+
+  const syncBatch = () => {
+    batchBox.hidden = !batch;
+    b('run').disabled = !ticked.size || Boolean(batching);
+    if (!batching) batchLabel.textContent = `Export ${ticked.size} clip${ticked.size === 1 ? '' : 's'} as ZIP`;
+  };
+  const batchNote = (text) => {
+    b('note').textContent = text;
+    b('note').hidden = !text;
+  };
+  b('cancel').addEventListener('click', () => batching?.abort());
+  b('run').addEventListener('click', async () => {
+    batching = new AbortController();
+    b('run').classList.add('is-busy');
+    b('cancel').hidden = false;
+    batchNote('');
+    syncBatch();
+    try {
+      await batch([...ticked.values()].sort((x, y) => x.start - y.start), { reframe: b('reframe').checked }, batching.signal, (text) => (batchLabel.textContent = text));
+      batchNote('ZIP saved.');
+    } catch (error) {
+      batchNote(error.name === 'AbortError' ? 'Batch export cancelled.' : error.message);
+    } finally {
+      batching = null;
+      b('run').classList.remove('is-busy');
+      b('cancel').hidden = true;
+      syncBatch();
+    }
+  });
 
   const showHint = (text) => {
     hint.textContent = text;
@@ -194,6 +241,21 @@ export function mountMoments({ panel, videoId, peaks, duration, getTranscript, s
       item.querySelector('.moment__reason').hidden = !pick.reason;
       item.addEventListener('click', () => select(item, pick));
       li.append(item);
+      if (batch) {
+        const key = `${pick.start}-${pick.end}`;
+        const tick = document.createElement('input');
+        tick.type = 'checkbox';
+        tick.className = 'moment__tick';
+        tick.setAttribute('aria-label', `Add ${pick.title} to the batch`);
+        tick.checked = ticked.has(key);
+        tick.addEventListener('change', () => {
+          if (tick.checked) ticked.set(key, pick);
+          else ticked.delete(key);
+          syncBatch();
+        });
+        li.classList.add('has-tick');
+        li.prepend(tick);
+      }
       list.append(li);
     }
     list.hidden = picks.length === 0;
@@ -289,5 +351,6 @@ export function mountMoments({ panel, videoId, peaks, duration, getTranscript, s
   });
 
   showHeatmapPicks();
+  syncBatch();
   loadStatus().catch(() => showHint('Could not check for Ollama. Run scripts/setup-ai.sh for AI picks.'));
 }

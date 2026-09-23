@@ -14,6 +14,7 @@ import { EMPTY_META, exportFilename, exportSettings, registerPublish } from './e
 import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
 import { mountShortcuts } from './editor/shortcuts.js';
+import { createBatch } from './editor/batch.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -158,6 +159,7 @@ async function init() {
           setRange(from, to);
           preview.seek(store.get().range.start);
         },
+        batch: createBatch({ store, preview, getCaptions: () => captions, videoId, videoTitle: meta.title }),
       });
     },
   });
