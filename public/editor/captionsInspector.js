@@ -1,8 +1,29 @@
 import { parseTime } from '../time.js';
 import { clock } from './timeline.js';
-import { clamp, el } from './util.js';
+import { clamp, el, newId } from './util.js';
 
-const HIGHLIGHTED = ['karaoke', 'highlight', 'reveal'];
+const HIGHLIGHTED = ['karaoke', 'highlight', 'reveal', 'grow', 'bounce'];
+
+// The user's own looks, shared by every project in this browser.
+const USER_KEY = 'editor:captionPresets';
+
+function readUserPresets() {
+  try {
+    const list = JSON.parse(localStorage.getItem(USER_KEY));
+    return Array.isArray(list) ? list.filter((p) => p && typeof p.id === 'string' && typeof p.label === 'string' && p.style && typeof p.style === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUserPresets(list) {
+  try {
+    localStorage.setItem(USER_KEY, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function hexAlpha(hex, alpha) {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -106,7 +127,17 @@ export function mountCaptionInspector(panel, api) {
     el('button', { type: 'button', role: 'tab', className: 'cap-tab', id: `cap-tab-${id}`, textContent: id === 'basic' ? 'Basic' : 'Advanced' })
   );
   const grid = el('div', { className: 'cap-presets-grid', role: 'group', ariaLabel: 'Caption presets' });
-  const basic = el('div', { role: 'tabpanel', className: 'cap-tabpanel' }, [grid]);
+  const mineGrid = el('div', { className: 'cap-presets-grid', role: 'group', ariaLabel: 'Your caption presets' });
+  const mineEmpty = el('p', { className: 'cap-hint', textContent: 'Save the current look to reuse it on any clip.' });
+  const nameInput = el('input', { type: 'text', className: 'cap-mine__name', placeholder: 'Preset name', maxLength: 40, ariaLabel: 'Preset name' });
+  const saveBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Save style' });
+  const basic = el('div', { role: 'tabpanel', className: 'cap-tabpanel' }, [
+    grid,
+    el('h3', { className: 'ed-sub', textContent: 'Your presets' }),
+    mineGrid,
+    mineEmpty,
+    el('div', { className: 'cap-mine__save' }, [nameInput, saveBtn]),
+  ]);
   const advanced = el('div', { role: 'tabpanel', className: 'cap-tabpanel', hidden: true });
   const applyAll = el('input', { type: 'checkbox' });
 
@@ -168,6 +199,38 @@ export function mountCaptionInspector(panel, api) {
     grid.append(tile);
     return { preset, tile, draw: () => preset.id !== 'none' && drawSample(canvas, style, fontFamily(fontOf(style.font))) };
   });
+  let userPresets = readUserPresets();
+  let userTiles = [];
+  function renderUserPresets() {
+    userTiles = userPresets.map((preset) => {
+      const style = resolveStyle(preset.style);
+      const canvas = el('canvas', { className: 'cap-tile__sample' });
+      const remove = el('button', { type: 'button', className: 'cap-tile__remove', ariaLabel: `Delete ${preset.label}`, title: 'Delete preset', textContent: '×' });
+      const tile = el('button', { type: 'button', className: 'cap-tile', title: preset.label }, [canvas, el('span', { className: 'cap-tile__label', textContent: preset.label })]);
+      tile.addEventListener('click', () => applyStyle({ ...preset.style, preset: `user:${preset.id}` }));
+      remove.addEventListener('click', () => {
+        userPresets = userPresets.filter((p) => p.id !== preset.id);
+        writeUserPresets(userPresets);
+        renderUserPresets();
+      });
+      return { preset: { id: `user:${preset.id}` }, tile, wrap: el('div', { className: 'cap-tile-wrap' }, [tile, remove]), draw: () => drawSample(canvas, style, fontFamily(fontOf(style.font))) };
+    });
+    mineGrid.replaceChildren(...userTiles.map((t) => t.wrap));
+    mineEmpty.hidden = userTiles.length > 0;
+    loadFonts(fonts).then(() => userTiles.forEach((t) => t.draw()));
+    render();
+  }
+
+  saveBtn.addEventListener('click', () => {
+    const { preset: _, ...style } = current();
+    const label = nameInput.value.trim() || `My style ${userPresets.length + 1}`;
+    userPresets = [...userPresets, { id: newId(), label, style }];
+    if (!writeUserPresets(userPresets)) api.notify('Browser storage is unavailable; the preset lasts until you leave.');
+    nameInput.value = '';
+    renderUserPresets();
+  });
+  nameInput.addEventListener('keydown', (event) => event.key === 'Enter' && saveBtn.click());
+
   const drawTiles = () => tiles.forEach((t) => t.draw());
   loadFonts(fonts).then(drawTiles);
 
@@ -234,7 +297,7 @@ export function mountCaptionInspector(panel, api) {
     if (force === true || document.activeElement !== endInput) endInput.value = clock(s.end);
     applyAll.checked = state().captions.applyToAll;
     override.hidden = !s.style;
-    for (const { preset, tile } of tiles) tile.setAttribute('aria-pressed', String(style.preset === preset.id));
+    for (const { preset, tile } of [...tiles, ...userTiles]) tile.setAttribute('aria-pressed', String(style.preset === preset.id));
     for (const [key, input] of Object.entries(controls)) {
       if (document.activeElement === input && input.type !== 'checkbox') continue;
       if (input.type === 'checkbox') input.checked = style[key];
@@ -251,7 +314,7 @@ export function mountCaptionInspector(panel, api) {
   store.subscribe((next, prev) => {
     if (next.captions !== prev.captions || next.selection !== prev.selection) render();
   });
-  render();
+  renderUserPresets();
 
   return {
     focusText() {

@@ -33,8 +33,14 @@ const ANIMATIONS = [
   ['pop', 'Pop'],
   ['karaoke', 'Karaoke highlight'],
   ['highlight', 'Active word'],
+  ['grow', 'Active word grows'],
+  ['bounce', 'Active word bounces'],
+  ['outline', 'Active word outline'],
   ['reveal', 'Word by word'],
 ];
+// Animations that change one word at a time, on its own timing.
+const WORD_ANIMATIONS = ['reveal', 'highlight', 'grow', 'bounce', 'outline'];
+const SCALING = ['grow', 'bounce'];
 
 const BASE_STYLE = {
   font: 'Inter',
@@ -104,6 +110,21 @@ const PRESETS = [
     id: 'ice',
     label: 'Ice glow',
     style: { font: 'Montserrat Black', size: 5.5, highlight: '#7dd3fc', outline: '#38bdf8', outlineWidth: 4, blur: 5, uppercase: true, maxWords: 3, animation: 'highlight' },
+  },
+  {
+    id: 'grow',
+    label: 'Grow',
+    style: { font: 'Montserrat Black', size: 5.5, highlight: '#22c55e', outlineWidth: 7, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'grow' },
+  },
+  {
+    id: 'bounce',
+    label: 'Bounce',
+    style: { font: 'Poppins Black', size: 5.5, highlight: '#ffd43b', outlineWidth: 6, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'bounce' },
+  },
+  {
+    id: 'word-outline',
+    label: 'Word outline',
+    style: { font: 'Anton', size: 7.5, highlight: '#ff3b5c', outlineWidth: 6, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'outline' },
   },
   {
     id: 'lime',
@@ -217,16 +238,44 @@ function captionStyle(name, style, { width, height }, segments, range) {
           return `${gap > 0 ? `{\\k${gap}}` : ''}{\\k${Math.round(to - from)}}${w.text}`;
         })
         .join(' ');
-    } else if (style.animation === 'reveal' || style.animation === 'highlight') {
-      // Reveal hides words until they are spoken; highlight shows the line and colours the spoken word.
-      const [before, on] = style.animation === 'reveal' ? [`${hidden}\\1c${hl}`, shown] : [`\\1c${text}`, `\\1c${hl}`];
-      body = words
-        .map((w) => {
-          const from = ms(w.start);
-          const to = Math.max(from + 1, ms(w.end));
-          return `{${before}\\t(${from},${from + 1},${on})\\t(${to},${to + 1},\\1c${text})}${w.text}`;
-        })
-        .join(' ');
+    } else if (WORD_ANIMATIONS.includes(style.animation)) {
+      // Each word is restyled while it is spoken: reveal hides words until then, highlight colours
+      // it, grow scales it up, bounce pops it once, outline recolours and thickens its outline.
+      const border = style.box ? outline : (style.outlineWidth * unit).toFixed(1);
+      const thick = (Math.max(style.outlineWidth, 2) * 1.8 * unit).toFixed(1);
+      const edge = assColor(style.outline);
+      const pieces = words.map((w) => {
+        const from = ms(w.start);
+        const to = Math.max(from + 1, ms(w.end));
+        const at = (t, span, tags) => `\\t(${t},${t + span},${tags})`;
+        const tags = {
+          reveal: `${hidden}\\1c${hl}${at(from, 1, shown)}${at(to, 1, `\\1c${text}`)}`,
+          highlight: `\\1c${text}${at(from, 1, `\\1c${hl}`)}${at(to, 1, `\\1c${text}`)}`,
+          grow: `\\1c${text}${at(from, 80, `\\1c${hl}\\fscx118\\fscy118`)}${at(to, 80, `\\1c${text}\\fscx100\\fscy100`)}`,
+          bounce: `\\1c${text}${at(from, 90, `\\1c${hl}\\fscx118\\fscy118`)}${at(from + 90, 110, '\\fscx100\\fscy100')}${at(to, 1, `\\1c${text}`)}`,
+          outline: `\\3c${edge}${at(from, 60, `\\3c${hl}\\bord${thick}`)}${at(to, 60, `\\3c${edge}\\bord${border}`)}`,
+        }[style.animation];
+        return `{${tags}}${w.text}`;
+      });
+      if (SCALING.includes(style.animation)) {
+        // A growing word would make libass re-wrap the line while it plays, so these lines are
+        // broken here, by an estimate of how many characters fit the width at the grown size.
+        const fits = Math.max(6, Math.floor((width * 0.84) / (fontSize * 0.62 * 1.2)));
+        let row = 0;
+        body = pieces
+          .map((piece, i) => {
+            const chars = line.words[i].text.length;
+            row += chars + (row ? 1 : 0);
+            if (i === 0) return piece;
+            if (row <= fits) return ` ${piece}`;
+            row = chars;
+            return `\\N${piece}`;
+          })
+          .join('');
+        tags += '\\q2';
+      } else {
+        body = pieces.join(' ');
+      }
     } else {
       body = words.map((w) => w.text).join(' ');
     }
@@ -671,6 +720,7 @@ export function mountCaptions(panel, ctx) {
         updateSegment,
         retime,
         setCaptions,
+        notify: ctx.notify,
       });
     },
   });

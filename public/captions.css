@@ -474,3 +474,52 @@
     max-height: 50vh;
   }
 }
+
+.cap-tile-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.cap-tile-wrap .cap-tile {
+  width: 100%;
+}
+
+.cap-tile__remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.cap-tile-wrap:hover .cap-tile__remove,
+.cap-tile__remove:focus-visible {
+  opacity: 1;
+}
+
+.cap-mine__save {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cap-mine__name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
