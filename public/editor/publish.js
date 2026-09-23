@@ -4,6 +4,46 @@ import { el } from './util.js';
 const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" /><path d="M12 3v12M7 8l5-5 5 5" /></svg>';
 
 export const EMPTY_META = { title: '', description: '', hashtags: '' };
+const DEFAULT_EXPORT = { quality: 'standard', fps: null, normalize: true };
+// How exports are encoded is a preference of this browser, not part of any one project.
+const EXPORT_KEY = 'editor:export';
+
+export function exportSettings() {
+  try {
+    return { ...DEFAULT_EXPORT, ...JSON.parse(localStorage.getItem(EXPORT_KEY)) };
+  } catch {
+    return { ...DEFAULT_EXPORT };
+  }
+}
+
+function saveExportSettings(settings) {
+  try {
+    localStorage.setItem(EXPORT_KEY, JSON.stringify(settings));
+  } catch {}
+}
+
+const QUALITIES = [
+  ['high', 'High · best for uploading'],
+  ['standard', 'Standard'],
+  ['small', 'Small file · chats and previews'],
+];
+const RATES = [
+  ['', 'Same as the video'],
+  ['30', '30 fps'],
+  ['60', '60 fps'],
+];
+
+const stamp = (seconds) => {
+  const s = Math.round(seconds);
+  return `${Math.floor(s / 60)}.${String(s % 60).padStart(2, '0')}`;
+};
+
+// "<title> 1.13-1.36 1080x1920.mp4": the Publish title when there is one, else the video's.
+export function exportFilename(state, videoTitle) {
+  // The server keeps names to characters every file system accepts; shown the same way here.
+  const title = (state.meta?.title || videoTitle || state.videoId).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `${title} ${stamp(state.range.start)}-${stamp(state.range.end)} ${state.output.width}x${state.output.height}.mp4`;
+}
 
 // navigator.clipboard needs a secure context; phones reach the app over plain http on the LAN.
 async function copy(text) {
@@ -53,8 +93,27 @@ export function registerPublish() {
       const copyAll = el('button', { type: 'button', className: 'btn btn--sm btn--ghost pb-copy-all', textContent: 'Copy all' });
       const label = (text, button, field) => el('div', { className: 'pb-field' }, [el('div', { className: 'pb-label' }, [el('span', { textContent: text }), button]), field]);
 
+      const select = (options) => el('select', { className: 'tx-select' }, options.map(([value, label]) => el('option', { value, textContent: label })));
+      const qualitySelect = select(QUALITIES);
+      const fpsSelect = select(RATES);
+      const loudness = el('input', { type: 'checkbox' });
+      const fileName = el('p', { className: 'ed-hint pb-file' });
+      let current = exportSettings();
+      const setSettings = (patch) => {
+        current = { ...current, ...patch };
+        saveExportSettings(current);
+      };
+      qualitySelect.addEventListener('change', () => setSettings({ quality: qualitySelect.value }));
+      fpsSelect.addEventListener('change', () => setSettings({ fps: fpsSelect.value ? Number(fpsSelect.value) : null }));
+      loudness.addEventListener('change', () => setSettings({ normalize: loudness.checked }));
+
       panel.replaceChildren(
         el('h2', { className: 'ed-panel__title', textContent: 'Publish' }),
+        el('div', { className: 'tx-row' }, [el('span', { textContent: 'Quality' }), qualitySelect]),
+        el('div', { className: 'tx-row' }, [el('span', { textContent: 'Frames' }), fpsSelect]),
+        el('label', { className: 'tx-row pb-check' }, [loudness, 'Even out the volume (−14 LUFS, like the apps)']),
+        fileName,
+        el('h3', { className: 'ed-sub', textContent: 'Upload text' }),
         el('div', { className: 'ed-row pb-actions' }, [writeBtn, cancelBtn]),
         note,
         hint,
@@ -65,6 +124,11 @@ export function registerPublish() {
       );
 
       function render() {
+        const s = current;
+        qualitySelect.value = s.quality;
+        fpsSelect.value = s.fps ? String(s.fps) : '';
+        loudness.checked = s.normalize;
+        fileName.textContent = `Saves as “${exportFilename(store.get(), ctx.videoTitle)}”`;
         const m = meta();
         for (const [key, field] of Object.entries(fields)) if (document.activeElement !== field) field.value = m[key] ?? '';
         copyAll.disabled = !uploadText(m);
@@ -131,7 +195,7 @@ export function registerPublish() {
         })
         .catch(syncAi);
 
-      store.subscribe((next, prev) => next.meta !== prev.meta && render());
+      store.subscribe((next, prev) => ['meta', 'range', 'output'].some((key) => next[key] !== prev[key]) && render());
       render();
     },
   });

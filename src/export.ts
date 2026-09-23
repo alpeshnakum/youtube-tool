@@ -10,6 +10,13 @@ import { ClipError } from './ytdlp';
 const MAX_KEYFRAMES = 5000;
 // Shorts, Reels and TikTok play back around -14 LUFS; quieter uploads sound weak next to others.
 const LOUDNESS = 'I=-14:TP=-1.5:LRA=11';
+// x264 settings per export quality: high for uploading, small for chat apps and quick shares.
+const QUALITY = {
+  high: { preset: 'medium', crf: '18', audio: '192k' },
+  standard: { preset: 'veryfast', crf: '20', audio: '192k' },
+  small: { preset: 'veryfast', crf: '27', audio: '128k' },
+} as const;
+type Quality = keyof typeof QUALITY;
 const MAX_TRACKS = 8;
 const limit = createLimiter(1, 4, 'An export is already rendering. Try again when it finishes.');
 
@@ -57,6 +64,10 @@ export interface ExportRequest {
   ass?: string;
   audio?: AudioMix;
   normalize: boolean;
+  quality: Quality;
+  // null keeps the source frame rate.
+  fps: 30 | 60 | null;
+  filename: string;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -91,7 +102,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -114,6 +125,9 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   }
   if (ass !== undefined && typeof ass !== 'string') throw new ClipError('Invalid captions.', 400);
   if (typeof normalize !== 'boolean') throw new ClipError('Invalid loudness setting.', 400);
+  if (!Object.hasOwn(QUALITY, quality)) throw new ClipError('Invalid quality preset.', 400);
+  if (fps !== null && fps !== 30 && fps !== 60) throw new ClipError('Invalid frame rate.', 400);
+  if (filename !== undefined && typeof filename !== 'string') throw new ClipError('Invalid file name.', 400);
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -125,7 +139,24 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     ass,
     audio: audio === undefined ? undefined : validateAudio(audio),
     normalize,
+    quality,
+    fps,
+    filename: safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`,
   };
+}
+
+// A name the page suggests (title, times, size), kept to characters every file system accepts.
+function safeFilename(name: string | undefined): string | null {
+  const base = (name ?? '')
+    .normalize('NFC')
+    .replace(/\.mp4$/i, '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 120)
+    .trim();
+  return base ? `${base}.mp4` : null;
 }
 
 // Piecewise-linear position over time as an ffmpeg expression, evaluated per frame by `crop`.
@@ -215,6 +246,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     `crop=w=iw*${crop.w.toFixed(5)}:h=ih*${crop.h.toFixed(5)}:x='${x}':y='${y}'`,
     `scale=${output.width}:${output.height}:flags=lanczos`,
     'setsar=1',
+    ...(req.fps ? [`fps=${req.fps}`] : []),
   ];
 
   try {
@@ -244,15 +276,16 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     const filterFile = path.join(tempDir, 'filter.txt');
     await writeFile(filterFile, `[0:v]${filters.join(',')}[v];${mix};[mix]${level}[a]`);
 
-    const filename = `${req.videoId}_${output.width}x${output.height}.mp4`;
-    const file = path.join(tempDir, filename);
+    const { filename } = req;
+    const file = path.join(tempDir, 'export.mp4');
+    const q = QUALITY[req.quality];
     control.stage('Rendering');
     await runFfmpeg(
       [
         ...inputs,
         '-filter_complex_script', filterFile, '-map', '[v]', '-map', '[a]',
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '192k',
+        '-c:v', 'libx264', '-preset', q.preset, '-crf', q.crf, '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', q.audio,
         '-movflags', '+faststart',
         file,
       ],

@@ -404,3 +404,21 @@
   padding-top: 0;
   border-top: none;
 }
+
+.pb-check {
+  gap: 8px;
+}
+
+.pb-file {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+#tool-publish .tx-row > span {
+  width: 64px;
+}
+
+#tool-publish .tx-select {
+  flex: 1;
+  min-width: 0;
+}

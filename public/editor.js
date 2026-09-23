@@ -10,7 +10,7 @@ import { mountPhone } from './editor/phone.js';
 import { openProject, mountProject } from './editor/project.js';
 import { registerAudio } from './editor/audio.js';
 import { registerText } from './editor/text.js';
-import { EMPTY_META, registerPublish } from './editor/publish.js';
+import { EMPTY_META, exportFilename, exportSettings, registerPublish } from './editor/publish.js';
 import { DEFAULT_PROGRESS, registerOverlays } from './editor/overlays.js';
 import { clamp } from './editor/util.js';
 import { mountShortcuts } from './editor/shortcuts.js';
@@ -126,6 +126,7 @@ async function init() {
     timeline,
     notify: preview.notify,
     videoId,
+    videoTitle: meta.title,
     duration,
   };
 
@@ -231,6 +232,8 @@ async function init() {
       end: state.range.end,
       crop: baseCrop(state, preview.getSource()),
       output: state.output,
+      ...exportSettings(),
+      filename: exportFilename(state, meta.title),
     };
     if (state.keyframes) body.keyframes = state.keyframes;
     const ass = captions?.assForExport();

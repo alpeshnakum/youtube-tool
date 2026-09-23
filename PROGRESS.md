@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 1 item 10 (export presets + file names)
+**Next up:** Tier 2 item 11 (music ducking)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -289,7 +289,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 7. Text tool: **Add hook** button and a **Hook** tab with 6 styles (7.5 % size, pop/rise); a hook always spans 0–3 s of the clip, sits at y = 0.2 (below the TikTok/Reels top bars) and takes the Publish title as its text when there is one. "Background" tab renamed "Box" so the five tabs fit. Verified headless: hook 0–3 s with the title while the playhead was at 10 s, 6 tiles, tabs fit, preview frame shows it under the top bar
 - ✅ 8. `public/editor/shortcuts.js` owns the editor keyboard: Space/K, L (play, then 1.5×/2×), J (−5 s), ←/→ one frame, Shift+←/→ one second, Home/End, I/O set clip start/end at the playhead, S splits the caption under the playhead (`captions.splitAtPlayhead`), +/− zoom, 0 fit, Delete/Esc/undo/redo as before; `?` or the new keyboard button in the header opens a `<dialog>` sheet. Keys are ignored while typing and arrows stay with focused sliders/blocks. Verified headless: every key above, split + Ctrl+Z, typing "isolo" in a field triggers nothing
 - ✅ 9. Three word animations — *Active word grows* (118 %, 80 ms), *bounces* (pops once), *outline* (spoken word gets a thick outline in the highlight colour) — and presets Grow / Bounce / Word outline. Scaling animations use `\\q2` with rows broken from a width estimate, because libass re-wraps a line while a word grows. Caption inspector: **Your presets** (save the current look under a name, apply, delete; `localStorage editor:captionPresets`, shared by every project). Verified headless: presets listed, previews for all three, saved preset re-applies Anton/outline after switching to Classic, export frame matches the preview, delete works
-- ⬜ 10. Export presets + file names
+- ✅ 10. Publish panel → export settings (browser preference, `localStorage editor:export`, not undoable, shared by projects): Quality High (x264 medium, CRF 18) / Standard (veryfast, CRF 20) / Small (CRF 27, 128k audio), frame rate same / 30 / 60 (`fps` filter), loudness on/off. Exports are named `<Publish title or video title> <m.ss>-<m.ss> <w>x<h>.mp4` (server strips `\\/:*?"<>|` and control characters, ≤120 chars; the file on disk stays `export.mp4`). Verified headless: names with/without a title, 60 fps, loudness off −31.2 / on −14.2 LUFS, High 4.4 MB vs Small 1.6 MB for 10 s, settings survive undo + reload
 
 ### Tier 2
 - ⬜ 11. Music ducking
