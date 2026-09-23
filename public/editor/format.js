@@ -55,6 +55,12 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
     for (const fn of reframeUis) fn();
   }
 
+  // Export reads the keyframes when it starts, so it waits for a running reframe.
+  const reframeHooks = new Set();
+  reframeUis.add(() => {
+    for (const fn of reframeHooks) fn(Boolean(reframing));
+  });
+
   // Face positions are fractions of the frame, so detection runs on the 360p copy: seeking and
   // decoding 1080p costs ~4× as much for the same keyframes.
   async function detectionSource(signal) {
@@ -445,4 +451,6 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
       render();
     },
   });
+
+  return { onReframing: (fn) => reframeHooks.add(fn) };
 }

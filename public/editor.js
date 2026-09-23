@@ -156,7 +156,7 @@ async function init() {
     },
   });
 
-  registerFormat({ store, preview, video, duration, setRange });
+  const format = registerFormat({ store, preview, video, duration, setRange });
   registerAudio();
   registerText();
 
@@ -204,9 +204,18 @@ async function init() {
 
   let ready = false;
   let exporting = null;
+  let reframing = false;
+  const syncExport = () => {
+    exportBtn.disabled = !ready || Boolean(exporting) || reframing;
+    exportBtn.title = reframing ? 'Auto reframe is still running. Wait for it or cancel it first.' : '';
+  };
   preview.onReady((value) => {
     ready = value;
-    exportBtn.disabled = !ready || Boolean(exporting);
+    syncExport();
+  });
+  format.onReframing((value) => {
+    reframing = value;
+    syncExport();
   });
 
   exportCancelBtn.addEventListener('click', () => exporting?.abort());
@@ -249,7 +258,7 @@ async function init() {
     } finally {
       exporting = null;
       exportCancelBtn.hidden = true;
-      exportBtn.disabled = !ready;
+      syncExport();
       exportBtn.classList.remove('is-busy');
       label.textContent = 'Export';
     }

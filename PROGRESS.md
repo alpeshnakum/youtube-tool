@@ -269,13 +269,13 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** bug 4
+**Next up:** bug 5
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
 - ✅ 2. Google Fonts removed from `index.html`/`editor.html`: Inter and JetBrains Mono (OFL variable fonts, `@fontsource-variable/*`) served from `/vendor/fonts/…`. Verified headless: both pages request only localhost + YouTube hosts (+ the documented nip.io check), fonts load, no failed requests
 - ✅ 3. Jobs are cancellable: `DELETE /api/jobs/:id`; `JobControl.signal` reaches `runFfmpeg`, `runYtDlp`, whisper/Demucs, Ollama and the limiter queue (a queued job leaves without taking a slot); shared source/audio downloads are ref-counted and stop only when every caller cancelled (callers without a signal keep them going; the `.part` stays for resume). Page side: `runJob` cancels on abort and on `pagehide`; Cancel export button, Cancel next to Transcribe, second click on a download / YouTube import cancels; export errors stay 15s. Verified: running + queued export cancelled (no ffmpeg left, next export fine), 4K source download (yt-dlp killed), 240s transcription (whisper killed), finder job; headless: Cancel export and leaving the page mid-export both stop ffmpeg
-- ⬜ 4. Export allowed while auto reframe runs
+- ✅ 4. Export is disabled (with a tooltip) while auto reframe runs, since export reads the keyframes when it starts; re-enabled when reframe finishes or is cancelled. Verified headless: disabled during a 60s reframe, enabled after (27 keyframes), enabled after Cancel
 - ⬜ 5. Heatmap/comment/loudness caches lost on restart
 - ⬜ 6. Clip length limits disagree (15–90 vs 15–60)
 
