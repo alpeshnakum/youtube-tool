@@ -8,6 +8,8 @@ import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
 import { ClipError } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
+// Shorts, Reels and TikTok play back around -14 LUFS; quieter uploads sound weak next to others.
+const LOUDNESS = 'I=-14:TP=-1.5:LRA=11';
 const MAX_TRACKS = 8;
 const limit = createLimiter(1, 4, 'An export is already rendering. Try again when it finishes.');
 
@@ -54,6 +56,7 @@ export interface ExportRequest {
   output: { width: number; height: number };
   ass?: string;
   audio?: AudioMix;
+  normalize: boolean;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -88,7 +91,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -110,6 +113,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     throw new ClipError('Invalid reframe keyframes.', 400);
   }
   if (ass !== undefined && typeof ass !== 'string') throw new ClipError('Invalid captions.', 400);
+  if (typeof normalize !== 'boolean') throw new ClipError('Invalid loudness setting.', 400);
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -120,6 +124,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     output,
     ass,
     audio: audio === undefined ? undefined : validateAudio(audio),
+    normalize,
   };
 }
 
@@ -146,7 +151,7 @@ function track(keyframes: Keyframe[], axis: 'x' | 'y', size: 'iw' | 'ih'): strin
 
 // Input 0 is the clip; track i is input i + 1. Delayed tracks start at a later pts rather than
 // with leading silence, so a silent bed of exactly the clip length anchors the mix and sets its length.
-function audioGraph({ original, tracks }: AudioMix, length: number): string {
+function audioGraph({ original, tracks }: AudioMix, length: number, out: string): string {
   const chains = [`anullsrc=r=48000:cl=stereo,atrim=duration=${length.toFixed(3)}[bed]`];
   const labels = ['[bed]'];
   if (!original.muted) {
@@ -168,8 +173,25 @@ function audioGraph({ original, tracks }: AudioMix, length: number): string {
     );
     labels.push(`[t${i}]`);
   });
-  chains.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:duration=first[a]`);
+  chains.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:duration=first[${out}]`);
   return chains.join(';');
+}
+
+// First pass of loudnorm: measures the finished mix so the second pass can apply one linear gain
+// (single-pass loudnorm rides the level up and down through the clip).
+async function measureLoudness(inputs: string[], mix: string, length: number, control: JobControl): Promise<string | null> {
+  let stderr = '';
+  await runFfmpeg([...inputs, '-filter_complex', `${mix};[mix]loudnorm=${LOUDNESS}:print_format=json[out]`, '-map', '[out]', '-f', 'null', '-'], {
+    durationSeconds: length,
+    onProgress: control.progress,
+    onStderr: (text) => (stderr = (stderr + text).slice(-8000)),
+    signal: control.signal,
+  });
+  const json = stderr.slice(stderr.lastIndexOf('{'), stderr.lastIndexOf('}') + 1);
+  const m = JSON.parse(json) as Record<string, string>;
+  // Silence (a muted original with no music) has nothing to normalise.
+  if (!(Number(m.input_i) > -70)) return null;
+  return `loudnorm=${LOUDNESS}:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true,aresample=48000`;
 }
 
 const filterPath = (file: string) => file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
@@ -204,26 +226,31 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
       filters.push(`ass='${filterPath(assFile)}':fontsdir='${filterPath(FONTS_DIR)}'`);
     }
 
-    // Long reframe expressions go through a file: one argv string is capped at 128 KB on Linux.
-    const filterFile = path.join(tempDir, 'filter.txt');
     const length = req.end - req.start;
     const { audio } = req;
-    await writeFile(filterFile, audio ? `[0:v]${filters.join(',')}[v];${audioGraph(audio, length)}` : filters.join(','));
     // Track inputs are cut short so a long file is not decoded past the part the mix uses.
-    const filterArgs = audio
-      ? [
-          ...audio.tracks.flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
-          '-filter_complex_script', filterFile, '-map', '[v]', '-map', '[a]',
-        ]
-      : ['-filter_script:v', filterFile];
+    const inputs = [
+      '-ss', String(req.start), '-to', String(req.end), '-i', source,
+      ...(audio?.tracks ?? []).flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
+    ];
+    const mix = audio ? audioGraph(audio, length, 'mix') : '[0:a]anull[mix]';
+    let level = 'anull';
+    if (req.normalize) {
+      control.stage('Measuring loudness');
+      level = (await measureLoudness(inputs, mix, length, control)) ?? 'anull';
+    }
+
+    // Long reframe expressions go through a file: one argv string is capped at 128 KB on Linux.
+    const filterFile = path.join(tempDir, 'filter.txt');
+    await writeFile(filterFile, `[0:v]${filters.join(',')}[v];${mix};[mix]${level}[a]`);
 
     const filename = `${req.videoId}_${output.width}x${output.height}.mp4`;
     const file = path.join(tempDir, filename);
     control.stage('Rendering');
     await runFfmpeg(
       [
-        '-ss', String(req.start), '-to', String(req.end), '-i', source,
-        ...filterArgs,
+        ...inputs,
+        '-filter_complex_script', filterFile, '-map', '[v]', '-map', '[a]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '192k',
         '-movflags', '+faststart',

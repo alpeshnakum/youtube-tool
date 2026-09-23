@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 1 item 1 (loudness normalisation)
+**Next up:** Tier 1 item 2 (SRT/VTT + transcripts on disk)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -280,7 +280,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 6. One limit, `MIN_CLIP`/`MAX_CLIP` = 15–90 s in `shared.ts`, used by AI suggestions and the finder (finder windows stay 20–60 s; only the edge snapping may now run to 90). Verified: finder on a 10-min talk with AI → 6 picks, 18.8–42 s
 
 ### Tier 1
-- ⬜ 1. Loudness normalisation on export
+- ✅ 1. Export normalises to −14 LUFS / −1.5 dBTP with two-pass `loudnorm` (pass 1 measures the finished mix audio-only, pass 2 applies one linear gain, then `aresample=48000`); `normalize:false` in the request skips it; silence (muted, no music) is left alone. Every export now goes through `-filter_complex_script`. Verified: talk 20 s −26.5 → −14.4 LUFS (peak −1.4), original −12 dB + tone track −10 dB with fades → −14.0 LUFS (peak −1.8), muted → −70 (no error), 48 kHz stereo AAC
 - ⬜ 2. SRT/VTT download + transcripts kept on disk
 - ⬜ 3. Auto title/description/hashtags
 - ⬜ 4. Keep whisper reaction tags
