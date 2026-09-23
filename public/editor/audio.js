@@ -35,7 +35,7 @@ const ICONS = {
   search: svg('<circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" />'),
 };
 
-const DEFAULT_ORIGINAL = { volumeDb: 0, muted: false };
+const DEFAULT_ORIGINAL = { volumeDb: 0, muted: false, clean: false };
 
 // How far a ducked track drops at clip time t: the server's speech points (0 quiet, 1 speech),
 // linear between them like the export's volume expression.
@@ -348,10 +348,10 @@ export function registerAudio() {
     if (tracks.length && !(await app.ensureLibrary())) throw new Error('Could not load the sound library. Try exporting again.');
     const playable = (t) => app.assetOf(t.assetId).duration - t.trimStart;
     const kept = tracks.filter((t) => t.start < length && !app.isMissing(t.assetId) && playable(t) > 0);
-    const changed = original.muted !== DEFAULT_ORIGINAL.muted || original.volumeDb !== DEFAULT_ORIGINAL.volumeDb || kept.length;
+    const changed = original.muted !== DEFAULT_ORIGINAL.muted || original.volumeDb !== DEFAULT_ORIGINAL.volumeDb || original.clean || kept.length;
     if (!changed) return;
     body.audio = {
-      original: { volumeDb: original.volumeDb, muted: original.muted },
+      original: { volumeDb: original.volumeDb, muted: original.muted, clean: Boolean(original.clean) },
       tracks: kept.map(({ assetId, start, trimStart, duration, volumeDb, fadeIn, fadeOut, duckDb = 0 }) => ({
         assetId,
         start,
@@ -968,6 +968,10 @@ function mountInspector(panel, { store }, app) {
       <span><strong>Mute</strong><small>Silence the video’s own sound in the preview and the export.</small></span>
       <button data-i="mute" class="ed-switch" type="button" role="switch" aria-checked="false" aria-label="Mute the original audio"></button>
     </div>
+    <div class="ed-switch-row" data-i="clean-row">
+      <span><strong>Clean up voice</strong><small>Cuts rumble, hiss and room noise in the export. The preview plays the original; <button data-i="hear" class="cap-link" type="button">hear the cleaned clip</button>.</small></span>
+      <button data-i="clean" class="ed-switch" type="button" role="switch" aria-checked="false" aria-label="Clean up the voice"></button>
+    </div>
     <button class="btn btn--sm btn--ghost au-delete" type="button" data-i="delete">${ICONS.trash}<span>Delete</span></button>`;
 
   const i = (name) => panel.querySelector(`[data-i="${name}"]`);
@@ -977,6 +981,9 @@ function mountInspector(panel, { store }, app) {
   const muteRow = i('mute-row');
   const muteSwitch = i('mute');
   const deleteBtn = i('delete');
+  const cleanRow = i('clean-row');
+  const cleanSwitch = i('clean');
+  const hearBtn = i('hear');
   const duckRow = i('duck-row');
   const duckSelect = i('duck');
   const times = { start: i('start'), trim: i('trim'), length: i('length') };
@@ -1097,6 +1104,25 @@ function mountInspector(panel, { store }, app) {
   }
 
   muteSwitch.addEventListener('click', () => setOriginal({ muted: !state().audio.original.muted }, true));
+  cleanSwitch.addEventListener('click', () => setOriginal({ clean: !state().audio.original.clean }, true));
+
+  // A/B: the server renders the clip's sound with the clean-up; clicking again stops it.
+  let hearing = null;
+  const stopHearing = () => {
+    hearing?.pause();
+    hearing = null;
+    hearBtn.textContent = 'hear the cleaned clip';
+  };
+  hearBtn.addEventListener('click', () => {
+    if (hearing) return stopHearing();
+    const { videoId, range } = state();
+    hearing = new Audio(`/api/clean-preview?v=${videoId}&start=${range.start}&end=${range.end}`);
+    hearBtn.textContent = 'loading… (click to stop)';
+    hearing.addEventListener('playing', () => hearing && (hearBtn.textContent = 'stop'));
+    hearing.addEventListener('ended', stopHearing);
+    hearing.addEventListener('error', stopHearing);
+    hearing.play().catch(stopHearing);
+  });
   deleteBtn.addEventListener('click', () => {
     const t = track();
     if (t) app.removeTrack(t.id);
@@ -1113,7 +1139,9 @@ function mountInspector(panel, { store }, app) {
     duckRow.hidden = original;
     if (t) duckSelect.value = String(t.duckDb ?? 0);
     muteRow.hidden = !original;
+    cleanRow.hidden = !original;
     muteSwitch.setAttribute('aria-checked', String(audio.original.muted));
+    cleanSwitch.setAttribute('aria-checked', String(Boolean(audio.original.clean)));
     for (const control of controls) control.render(force);
     if (t) {
       const values = { start: t.start, trim: t.trimStart, length: t.duration };

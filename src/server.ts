@@ -7,7 +7,7 @@ import { cancelJob, discardJob, getJob, publicJob, startJob } from './jobs';
 import { ensureSource, serveMedia } from './media';
 import { HEIGHTS, isVideoId, resetTempRoot } from './shared';
 import { ClipError } from './ytdlp';
-import { type ExportRequest, bestFrame, renderBatch, renderExport, validateBatch, validateExport } from './export';
+import { type ExportRequest, bestFrame, cleanPreview, renderBatch, renderExport, validateBatch, validateExport } from './export';
 import { router as captionRoutes } from './captionRoutes';
 import { router as momentRoutes } from './momentRoutes';
 import { router as editorRoutes } from './editorRoutes';
@@ -157,6 +157,22 @@ app.get('/api/source', (req, res) => {
     return { file, filename: `${videoId}_${height}p.mp4` };
   });
   res.status(202).json(publicJob(job));
+});
+
+app.get('/api/clean-preview', async (req, res) => {
+  const { v } = req.query;
+  const start = Number(req.query.start);
+  const end = Number(req.query.end);
+  if (!isVideoId(v) || !(start >= 0) || !(end > start) || end - start > 600) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    res.type('audio/mp4').sendFile(await cleanPreview(v, start, end));
+  } catch (error) {
+    const status = error instanceof ClipError ? error.status : 502;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Could not clean the audio.' });
+  }
 });
 
 app.get('/api/bestframe', async (req, res) => {
