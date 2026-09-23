@@ -11,8 +11,12 @@
 
 /* ---------- panel ---------- */
 
-.tx-add {
-  width: 100%;
+.tx-adds {
+  margin: 0 0 4px;
+}
+
+.tx-adds .btn {
+  flex: 1;
 }
 
 .tx-tabs {

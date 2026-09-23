@@ -23,7 +23,24 @@ const BASE = {
 };
 
 const noLine = { outlineWidth: 0 };
+// Hooks open the clip: big, animated, just below the apps' top bar (TikTok's safe zone starts at
+// ~8% of the height, Reels' at ~14%).
+const HOOK = { size: 7.5, animation: 'pop' };
+const HOOK_Y = 0.2;
+const HOOK_SECONDS = 3;
 const TABS = [
+  {
+    id: 'hook',
+    label: 'Hook',
+    presets: [
+      { id: 'hook-pop', label: 'Pop', hook: true, style: { ...HOOK, font: 'Montserrat Black', outlineWidth: 7, uppercase: true } },
+      { id: 'hook-yellow', label: 'Yellow', hook: true, style: { ...HOOK, font: 'Montserrat Black', color: '#111114', box: true, boxColor: '#ffd43b' } },
+      { id: 'hook-red', label: 'Red', hook: true, style: { ...HOOK, font: 'Anton', box: true, boxColor: '#ff3b5c', uppercase: true } },
+      { id: 'hook-white', label: 'White', hook: true, style: { ...HOOK, font: 'Poppins Black', color: '#111114', box: true, boxColor: '#ffffff' } },
+      { id: 'hook-punch', label: 'Punch', hook: true, style: { ...HOOK, font: 'Anton', color: '#ffd43b', outlineWidth: 7, uppercase: true } },
+      { id: 'hook-rise', label: 'Rise', hook: true, style: { ...HOOK, font: 'Poppins Black', ...noLine, shadow: 7, shadowColor: '#000000', animation: 'rise' } },
+    ],
+  },
   {
     id: 'trending',
     label: 'Trending',
@@ -62,7 +79,7 @@ const TABS = [
   },
   {
     id: 'background',
-    label: 'Background',
+    label: 'Box',
     presets: [
       { id: 'black-box', label: 'Black', style: { font: 'Poppins', box: true, boxOpacity: 85 } },
       { id: 'white-box', label: 'White', style: { font: 'Poppins', color: '#111114', box: true, boxColor: '#ffffff' } },
@@ -268,17 +285,18 @@ function mountText(panel, ctx) {
 
   function add(presetId) {
     const length = clipLength();
-    const duration = Math.min(3, length);
-    const start = clamp(video.currentTime - state().range.start, 0, Math.max(0, length - duration));
     const preset = PRESETS.find((p) => p.id === presetId);
+    const duration = Math.min(preset.hook ? HOOK_SECONDS : 3, length);
+    // A hook always opens the clip, worded like the Publish title when there is one.
+    const start = preset.hook ? 0 : clamp(video.currentTime - state().range.start, 0, Math.max(0, length - duration));
     const stacked = state().texts.filter((t) => t.start < start + duration && t.end > start).length;
     const item = {
       id: newId(),
       start,
       end: start + duration,
-      text: 'Your text',
+      text: preset.hook ? (state().meta?.title ?? '').trim() || 'Wait for the end…' : 'Your text',
       x: 0.5,
-      y: 0.3 + (stacked % 5) * 0.08,
+      y: (preset.hook ? HOOK_Y : 0.3) + (stacked % 5) * 0.08,
       preset: preset.id,
       style: { ...BASE, ...preset.style },
     };
@@ -304,10 +322,13 @@ function mountText(panel, ctx) {
 
   panel.innerHTML = `
     <h2 class="ed-panel__title">Text</h2>
-    <button class="btn btn--sm btn--primary tx-add" type="button">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-      Add text
-    </button>
+    <div class="ed-row tx-adds">
+      <button class="btn btn--sm btn--primary tx-add" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        Add text
+      </button>
+      <button class="btn btn--sm btn--ghost tx-hook" type="button" title="Big title over the first 3 seconds">Add hook</button>
+    </div>
     <h3 class="ed-sub">Presets</h3>
     <div class="tx-tabs" role="tablist" aria-label="Preset groups"></div>
     <div class="tx-grid"></div>
@@ -317,8 +338,9 @@ function mountText(panel, ctx) {
   const grid = panel.querySelector('.tx-grid');
   const hint = panel.querySelector('.tx-hint');
   panel.querySelector('.tx-add').addEventListener('click', () => add(DEFAULT_PRESET));
+  panel.querySelector('.tx-hook').addEventListener('click', () => add('hook-pop'));
 
-  let activeTab = TABS[0].id;
+  let activeTab = 'trending';
   const tabButtons = TABS.map((tab) => {
     const button = document.createElement('button');
     button.type = 'button';

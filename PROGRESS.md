@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 1 item 7 (hook text template)
+**Next up:** Tier 1 item 8 (keyboard shortcuts + help sheet)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -286,7 +286,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 4. Whisper only emits non-speech tags when its context already has some, so it now runs with `--prompt "(Laughter) So, as I said... (Applause)"`; tags (also multi-token and `*laughs*`) go to `Transcript.reactions`, not the captions, and the finder merges them into its lines for the laughter/applause signals and edge snapping. Verified: Ken Robinson 20–130 s → (Music) 20, (Applause) 22, (Laughter) 37/85/92/97/108/113 vs manual captions 37.3/85.9/92.1/108.9/112.7; 0 tags in the 36 caption lines; `collectSignals` turns them into laughter/applause signals; a Hindi interview transcribes identically with and without the prompt
 - ✅ 5. SponsorBlock (`src/sponsorblock.ts`, sha256 4-char prefix API so the video id never leaves the machine, cached 24 h): the finder drops windows and picks with >2 s of sponsor / self-promo / interaction / intro / outro, and `poi_highlight` becomes a seed plus an interest feature (tag "viewer highlight", title/reason fallbacks). Network failure → no segments. Verified: `EC-guiNsZ4Y` highlight 143.2 s → top pick 89–152 s tagged *viewer highlight*; `dytUxaBbrRA` sponsor 1.2–11.9 s → none of 8 picks overlaps it
 - ✅ 6. New **Overlays** tool (`public/editor/overlays.js`, rail order 25): progress bar on/off, top/bottom, colour, height 0.3–3 % of the frame, optional translucent track. One ASS vector shape growing with `\\t(\\fscx0→100)` from the left edge through `addAssLayer`, so preview and export match; saved with the project (`progress`) and inherited by new projects like the format. Verified headless: preview 10 % / 90 % of the width at 1 s / 9 s of a 10 s clip, export frames 0.100 / 0.900
-- ⬜ 7. Hook text template
+- ✅ 7. Text tool: **Add hook** button and a **Hook** tab with 6 styles (7.5 % size, pop/rise); a hook always spans 0–3 s of the clip, sits at y = 0.2 (below the TikTok/Reels top bars) and takes the Publish title as its text when there is one. "Background" tab renamed "Box" so the five tabs fit. Verified headless: hook 0–3 s with the title while the playhead was at 10 s, 6 tiles, tabs fit, preview frame shows it under the top bar
 - ⬜ 8. Keyboard shortcuts + help sheet
 - ⬜ 9. Saved caption presets + active-word styles
 - ⬜ 10. Export presets + file names
