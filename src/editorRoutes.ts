@@ -1,0 +1,98 @@
+import express, { Router } from 'express';
+import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, listAssets, readAssetSync, uploadAsset, videoWaveform } from './audio';
+import { filmstrip } from './filmstrip';
+import { publicJob, startJob } from './jobs';
+import { HEIGHTS, isVideoId } from './shared';
+import { extractVideoId } from './youtube';
+import { ClipError } from './ytdlp';
+
+export const router = Router();
+
+const fail = (res: express.Response, error: unknown) => {
+  const status = error instanceof ClipError ? error.status : 502;
+  res.status(status).json({ error: error instanceof Error ? error.message : 'Request failed.' });
+};
+
+const seconds = (value: unknown) => Math.round(Number(value) * 100) / 100;
+
+router.get('/api/filmstrip', async (req, res) => {
+  const { v, height } = req.query;
+  const start = seconds(req.query.start ?? 0);
+  const end = seconds(req.query.end);
+  const count = Number(req.query.count ?? 40);
+  if (
+    !isVideoId(v) ||
+    (height !== undefined && !HEIGHTS.includes(Number(height))) ||
+    !(start >= 0) ||
+    !(end > start) ||
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > 120
+  ) {
+    res.status(400).json({ error: 'Invalid filmstrip request.' });
+    return;
+  }
+  try {
+    const file = await filmstrip({ videoId: v, height: height === undefined ? undefined : Number(height), start, end, count });
+    res.sendFile(file, { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.get('/api/waveform', async (req, res) => {
+  const { v, asset } = req.query;
+  try {
+    if (isVideoId(v)) res.json(await videoWaveform(v));
+    else if (isAssetId(asset)) res.json(await assetWaveform(asset));
+    else res.status(400).json({ error: 'Pass a video id or an audio asset id.' });
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.post('/api/audio/upload', async (req, res) => {
+  try {
+    res.json(await uploadAsset(req));
+  } catch (error) {
+    // Stop reading an oversized or rejected body; the socket closes once the error is sent.
+    if (!req.complete) {
+      res.set('Connection', 'close');
+      res.on('finish', () => req.destroy());
+    }
+    fail(res, error);
+  }
+});
+
+router.post('/api/audio/youtube', (req, res) => {
+  const { url, videoId } = req.body ?? {};
+  const id = typeof videoId === 'string' ? videoId : typeof url === 'string' ? extractVideoId(url) : null;
+  if (!isVideoId(id)) {
+    res.status(400).json({ error: 'Enter a YouTube link or video id.' });
+    return;
+  }
+  res.status(202).json(publicJob(startJob((control) => importYoutubeAudio(id, control))));
+});
+
+router.get('/api/audio/assets', async (_req, res) => {
+  res.json(await listAssets());
+});
+
+router.get('/api/audio/assets/:id', (req, res) => {
+  const { id } = req.params;
+  if (!readAssetSync(id)) {
+    res.status(404).json({ error: 'That audio file was not found.' });
+    return;
+  }
+  res.type('audio/mp4').sendFile(assetPath(id));
+});
+
+router.delete('/api/audio/assets/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!readAssetSync(id)) {
+    res.status(404).json({ error: 'That audio file was not found.' });
+    return;
+  }
+  await deleteAsset(id);
+  res.sendStatus(204);
+});

@@ -48,3 +48,11 @@ function lastError(stderr: string): string {
   const lines = stderr.trim().split('\n').filter(Boolean);
   return lines.at(-1)?.trim() || 'ffmpeg failed.';
 }
+
+export async function probeDuration(file: string): Promise<number> {
+  let stderr = '';
+  await runFfmpeg(['-i', file, '-t', '0', '-f', 'null', '-'], { onStderr: (text) => (stderr += text), timeoutMs: 30_000 });
+  const match = /Duration: (\d+):(\d+):([\d.]+)/.exec(stderr);
+  if (!match) throw new ClipError('Could not read the media duration.', 400);
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+}

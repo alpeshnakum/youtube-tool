@@ -15,6 +15,9 @@
     <link rel="stylesheet" href="/editor.css" />
     <link rel="stylesheet" href="/captions.css" />
     <link rel="stylesheet" href="/moments.css" />
+    <link rel="stylesheet" href="/editor/phone.css" />
+    <link rel="stylesheet" href="/editor/audio.css" />
+    <link rel="stylesheet" href="/editor/text.css" />
   </head>
 
   <body class="ed-body">
@@ -26,6 +29,15 @@
         <h1 id="title">Loading…</h1>
         <p id="subtitle" class="ed-top__sub"></p>
       </div>
+      <div class="ed-history" role="group" aria-label="History">
+        <button id="undo" class="ed-round" type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+        </button>
+        <button id="redo" class="ed-round" type="button" aria-label="Redo" title="Redo (Shift+Ctrl+Z)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+        </button>
+      </div>
+      <a id="cancel" class="btn btn--sm btn--ghost ed-cancel" href="/">Cancel</a>
       <button id="export" class="btn btn--sm btn--primary" type="button" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16" /></svg>
         <span class="btn__label">Export</span>
@@ -33,121 +45,46 @@
       </button>
     </header>
 
-    <main class="ed">
-      <section class="ed-main" aria-label="Preview and timeline">
-        <div id="stage" class="ed-stage">
-          <div id="box" class="ed-box">
-            <canvas id="picture" class="ed-picture"></canvas>
-            <canvas id="caption-overlay" class="ed-overlay"></canvas>
-            <div id="crop" class="ed-crop" hidden></div>
+    <main id="editor" class="ed">
+      <nav id="rail" class="ed-rail" aria-label="Tools"></nav>
+      <div id="tools" class="ed-tools"></div>
+
+      <section id="preview" class="ed-preview" aria-label="Preview">
+        <div class="ed-stage">
+          <div id="phone-frame" class="phone-frame">
+            <div class="ed-box">
+              <canvas class="ed-picture"></canvas>
+              <canvas id="caption-overlay" class="ed-overlay"></canvas>
+              <div class="ed-crop" hidden></div>
+            </div>
           </div>
-          <div id="loading" class="player__loading">
+          <div class="player__loading">
             <span class="spinner spinner--lg" aria-hidden="true"></span>
-            <p id="loading-text">Loading video…</p>
-            <button id="retry" class="btn btn--sm btn--ghost" type="button" hidden>Try again</button>
+            <p>Loading video…</p>
+            <button class="btn btn--sm btn--ghost" type="button" hidden>Try again</button>
+          </div>
+          <div class="ed-toast" role="status" aria-live="polite" hidden></div>
+        </div>
+        <div class="ed-preview__bar">
+          <div class="ed-seg" role="group" aria-label="Preview mode">
+            <button type="button" data-mode="basic" aria-pressed="true">Basic</button>
+            <button type="button" data-mode="phone" aria-pressed="false">Phone</button>
+          </div>
+          <div class="ed-preview__tools">
+            <button class="ed-toggle" type="button" data-action="frame" aria-pressed="false" title="Show the whole source frame with the crop">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2" /><rect x="9" y="5" width="6" height="14" /></svg>
+              <span>Full frame</span>
+            </button>
+            <button class="ed-round" type="button" data-action="fullscreen" aria-pressed="false" aria-label="Fullscreen preview" title="Fullscreen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+            </button>
           </div>
         </div>
-
-        <div class="ed-transport">
-          <button id="play" class="ed-icon" type="button" aria-label="Play">
-            <svg class="ed-play-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" /></svg>
-            <svg class="ed-pause-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" /></svg>
-          </button>
-          <span class="mono ed-clock"><span id="now">00:00</span> <span class="ed-clock__of">/ <span id="range-len">00:00</span></span></span>
-          <button id="loop" class="ed-toggle" type="button" aria-pressed="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4" /><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4" /><path d="M21 13v2a3 3 0 0 1-3 3H3" /></svg>
-            <span>Loop</span>
-          </button>
-          <div class="ed-seg" role="group" aria-label="View">
-            <button id="view-output" type="button" aria-pressed="true">Output</button>
-            <button id="view-full" type="button" aria-pressed="false">Full frame</button>
-          </div>
-        </div>
-
-        <div class="ed-timeline">
-          <div id="track" class="trim__track">
-            <canvas id="heat"></canvas>
-            <div id="dim-l" class="trim__dim"></div>
-            <div id="dim-r" class="trim__dim"></div>
-            <div id="sel" class="trim__sel"></div>
-            <div id="playhead" class="trim__play"></div>
-            <div id="h0" class="trim__handle" role="slider" tabindex="0" aria-label="Clip start"></div>
-            <div id="h1" class="trim__handle" role="slider" tabindex="0" aria-label="Clip end"></div>
-          </div>
-          <div class="axis mono trim__axis">
-            <span>00:00</span>
-            <span id="total"></span>
-          </div>
-        </div>
-
-        <div class="trim__fields ed-fields">
-          <label class="field">
-            <span>Start</span>
-            <input id="start" type="text" inputmode="numeric" spellcheck="false" class="mono" />
-          </label>
-          <label class="field">
-            <span>End</span>
-            <input id="end" type="text" inputmode="numeric" spellcheck="false" class="mono" />
-          </label>
-          <label class="field">
-            <span>Length</span>
-            <input id="length" type="text" inputmode="numeric" spellcheck="false" class="mono" />
-          </label>
-          <button id="snap" class="field field--btn" type="button">
-            <span class="spinner" aria-hidden="true"></span>
-            Snap to cuts
-          </button>
-        </div>
-        <p id="range-note" class="ed-note" hidden></p>
       </section>
 
-      <aside class="ed-side" aria-label="Settings">
-        <section class="ed-panel" aria-labelledby="format-title">
-          <h2 id="format-title" class="ed-panel__title">Format</h2>
-          <div id="presets" class="ed-presets" role="group" aria-label="Aspect ratio"></div>
-          <div class="ed-row">
-            <label class="field">
-              <span>Size</span>
-              <select id="size"></select>
-            </label>
-            <label class="field">
-              <span>Quality</span>
-              <select id="quality">
-                <option value="2160">4K</option>
-                <option value="1440">1440p</option>
-                <option value="1080" selected>1080p</option>
-                <option value="720">720p</option>
-                <option value="480">480p</option>
-                <option value="360">360p</option>
-              </select>
-            </label>
-          </div>
-          <label class="ed-zoom">
-            <span>Zoom</span>
-            <input id="zoom" type="range" min="1" max="3" step="0.01" value="1" />
-            <output id="zoom-value" class="mono">1.00×</output>
-          </label>
-          <div class="ed-row">
-            <button id="center" class="btn btn--sm btn--ghost" type="button">Center</button>
-            <button id="reframe" class="btn btn--sm btn--preview" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="10" r="3.5" /><path d="M5 20c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3" /></svg>
-              <span class="btn__label">Auto reframe</span>
-              <span class="spinner" aria-hidden="true"></span>
-            </button>
-            <button id="reframe-cancel" class="btn btn--sm btn--ghost" type="button" hidden>Cancel</button>
-          </div>
-          <p id="format-note" class="ed-note" hidden></p>
-        </section>
+      <aside id="inspector" class="ed-inspector" aria-label="Inspector"></aside>
 
-        <section id="captions-panel" class="ed-panel"></section>
-        <section id="moments-panel" class="ed-panel"></section>
-
-        <section class="ed-panel" aria-labelledby="export-title">
-          <h2 id="export-title" class="ed-panel__title">Export</h2>
-          <dl id="summary" class="ed-summary"></dl>
-          <p id="export-note" class="ed-note" hidden></p>
-        </section>
-      </aside>
+      <section id="timeline" class="ed-timeline" aria-label="Timeline"></section>
     </main>
 
     <video id="video" class="ed-video" playsinline preload="auto"></video>

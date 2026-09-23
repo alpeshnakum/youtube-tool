@@ -1,5 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { assetPath, readAssetSync } from './audio';
 import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureSource } from './media';
@@ -7,6 +8,7 @@ import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
 import { ClipError } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
+const MAX_TRACKS = 8;
 const limit = createLimiter(1, 4, 'An export is already rendering. Try again when it finishes.');
 
 export const FONTS_DIR = path.resolve(process.cwd(), 'public/fonts');
@@ -26,6 +28,22 @@ interface Keyframe {
   y: number;
 }
 
+interface AudioTrack {
+  assetId: string;
+  // Seconds from the clip start.
+  start: number;
+  trimStart: number;
+  duration: number;
+  volumeDb: number;
+  fadeIn: number;
+  fadeOut: number;
+}
+
+interface AudioMix {
+  original: { volumeDb: number; muted: boolean };
+  tracks: AudioTrack[];
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -35,12 +53,42 @@ export interface ExportRequest {
   keyframes?: Keyframe[];
   output: { width: number; height: number };
   ass?: string;
+  audio?: AudioMix;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+const decibels = (n: unknown): n is number => finite(n) && n >= -60 && n <= 12;
+
+function validateAudio(audio: Partial<AudioMix>): AudioMix {
+  const { original, tracks } = audio ?? {};
+  if (!original || !decibels(original.volumeDb) || typeof original.muted !== 'boolean' || !Array.isArray(tracks) || tracks.length > MAX_TRACKS) {
+    throw new ClipError('Invalid audio mix.', 400);
+  }
+  return {
+    original: { volumeDb: original.volumeDb, muted: original.muted },
+    tracks: tracks.map((t: AudioTrack) => {
+      const asset = readAssetSync(t?.assetId);
+      if (!asset) throw new ClipError('An audio track refers to a missing file.', 400);
+      const { start, trimStart, duration, volumeDb, fadeIn, fadeOut } = t;
+      if (
+        ![start, trimStart, duration, fadeIn, fadeOut].every(finite) ||
+        !decibels(volumeDb) ||
+        start < 0 ||
+        fadeIn < 0 ||
+        fadeOut < 0 ||
+        !(duration > 0) ||
+        !(trimStart >= 0 && trimStart < asset.duration)
+      ) {
+        throw new ClipError('Invalid audio track.', 400);
+      }
+      return { assetId: asset.assetId, start, trimStart, duration: Math.min(duration, asset.duration - trimStart), volumeDb, fadeIn, fadeOut };
+    }),
+  };
+}
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -62,7 +110,17 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     throw new ClipError('Invalid reframe keyframes.', 400);
   }
   if (ass !== undefined && typeof ass !== 'string') throw new ClipError('Invalid captions.', 400);
-  return { videoId, height: Number(height ?? 1080), start, end, crop, keyframes, output, ass };
+  return {
+    videoId,
+    height: Number(height ?? 1080),
+    start,
+    end,
+    crop,
+    keyframes,
+    output,
+    ass,
+    audio: audio === undefined ? undefined : validateAudio(audio),
+  };
 }
 
 // Piecewise-linear position over time as an ffmpeg expression, evaluated per frame by `crop`.
@@ -84,6 +142,34 @@ function track(keyframes: Keyframe[], axis: 'x' | 'y', size: 'iw' | 'ih'): strin
   const first = keyframes[0];
   const last = keyframes.at(-1)!;
   return `if(lt(t,${first.t.toFixed(3)}),${hold(first)},if(gte(t,${last.t.toFixed(3)}),${hold(last)},${tree(0, keyframes.length - 2)}))`;
+}
+
+// Input 0 is the clip; track i is input i + 1. Delayed tracks start at a later pts rather than
+// with leading silence, so a silent bed of exactly the clip length anchors the mix and sets its length.
+function audioGraph({ original, tracks }: AudioMix, length: number): string {
+  const chains = [`anullsrc=r=48000:cl=stereo,atrim=duration=${length.toFixed(3)}[bed]`];
+  const labels = ['[bed]'];
+  if (!original.muted) {
+    chains.push(`[0:a]volume=${original.volumeDb}dB[a0]`);
+    labels.push('[a0]');
+  }
+  tracks.forEach((t, i) => {
+    const fadeIn = Math.min(t.fadeIn, t.duration);
+    const fadeOut = Math.min(t.fadeOut, t.duration);
+    chains.push(
+      [
+        `[${i + 1}:a]atrim=start=${t.trimStart.toFixed(3)}:duration=${t.duration.toFixed(3)}`,
+        'asetpts=PTS-STARTPTS',
+        ...(fadeIn > 0 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
+        ...(fadeOut > 0 ? [`afade=t=out:st=${(t.duration - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
+        `volume=${t.volumeDb}dB`,
+        `adelay=delays=${Math.round(t.start * 1000)}:all=1[t${i}]`,
+      ].join(',')
+    );
+    labels.push(`[t${i}]`);
+  });
+  chains.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:duration=first[a]`);
+  return chains.join(';');
 }
 
 const filterPath = (file: string) => file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
@@ -120,7 +206,16 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
 
     // Long reframe expressions go through a file: one argv string is capped at 128 KB on Linux.
     const filterFile = path.join(tempDir, 'filter.txt');
-    await writeFile(filterFile, filters.join(','));
+    const length = req.end - req.start;
+    const { audio } = req;
+    await writeFile(filterFile, audio ? `[0:v]${filters.join(',')}[v];${audioGraph(audio, length)}` : filters.join(','));
+    // Track inputs are cut short so a long file is not decoded past the part the mix uses.
+    const filterArgs = audio
+      ? [
+          ...audio.tracks.flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
+          '-filter_complex_script', filterFile, '-map', '[v]', '-map', '[a]',
+        ]
+      : ['-filter_script:v', filterFile];
 
     const filename = `${req.videoId}_${output.width}x${output.height}.mp4`;
     const file = path.join(tempDir, filename);
@@ -128,13 +223,13 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     await runFfmpeg(
       [
         '-ss', String(req.start), '-to', String(req.end), '-i', source,
-        '-filter_script:v', filterFile,
+        ...filterArgs,
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '192k',
         '-movflags', '+faststart',
         file,
       ],
-      { durationSeconds: req.end - req.start, onProgress: control.progress }
+      { durationSeconds: length, onProgress: control.progress }
     );
     return { file, filename, tempDir };
   } catch (error) {

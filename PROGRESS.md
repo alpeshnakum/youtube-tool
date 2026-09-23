@@ -171,3 +171,82 @@ Three agents in parallel:
   - Quality (read, not quoted): comedy "funny" picks are setup → punchline → laugh; talk "useful" picks are the core explanations; titles distinct. Weak: 3B model's reasons are generic; without AI, useful/quotable lean on chapters and speech; music video no-AI picks skew "Useful"
   - UI: home page **Find best moments** in the no-heatmap card (with "Transcribe if no captions (~N min)") and in the peaks header; cards → **Download** (trim dialog with the range) / **Edit** (editor); editor Moments panel with category chips; 390px layout fine, no console errors
   - Not tested: long no-caption video through whisper, real phones; job not cancellable server-side
+
+## Phase 8 — TikTok-style editor 🔄 (branch `feat/tiktok-editor`, 2026-09-23)
+
+Layout and flow modelled on TikTok Studio's editor (tool rails, side panels, centre preview with phone mode, multi-track timeline); own visual style, no TikTok branding. Not built: licensed music library (own files / YouTube audio instead), templates panel, canvas zoom tools, cloud save, full phone editing, multi-segment jump cuts (next phase).
+
+### Contracts (every agent builds against these)
+
+**Editor store** — `public/editor/store.js` (Shell agent):
+- `createStore(initial)` → `{ get(), set(patch | (state) => patch, { history = true }), subscribe(fn) → unsubscribe, undo(), redo(), canUndo(), canRedo() }`. `set` with `history:false` for transient changes (playhead, drags in progress); commit history on drag end.
+- State shape (JSON-serialisable, saved per video in localStorage by the Project agent):
+  `{ videoId, quality, range:{start,end} (absolute s), aspect, output:{width,height}, zoom, center:{x,y}, keyframes|null, captions:{segments:[{id,start,end,text,words?}], style:{...}, applyToAll:true}, texts:[{id,start,end,text,x,y (0..1 of output),preset,style:{...}}], audio:{original:{volumeDb,muted}, tracks:[{id,assetId,name,start (s rel. to range.start),trimStart,duration,volumeDb,fadeIn,fadeOut}]}, selection:{type:'caption'|'text'|'audio'|'video'|null,id}, view:'basic'|'phone', phoneUi:'tiktok'|'reels'|'shorts' }`
+- Time: `store.get().range` absolute; caption `start/end` absolute; text and audio track `start` relative to range.start.
+
+**Shell API** — `public/editor/shell.js` exports `registerTool({ id, icon, label, mount(panelEl, ctx) })` (left rail tools) and `registerInspector({ type, mount(panelEl, ctx) })` (right panel for a selection type). `ctx = { store, video (hidden playing <video>, absolute currentTime), seek(t), play(), pause(), overlayCanvas (caption/text preview layer over the output picture), stage (preview element), timeline }`.
+**Timeline API** — `ctx.timeline.addTrack({ id, label, order, height, render(trackEl, viewport) , onSelect })` where `viewport = { start, end (visible absolute seconds), pxPerSecond, toX(t), toTime(x) }`; helpers `timeline.blocks(trackEl, items, { getStart, getEnd, label, selectedId, onMove(id,start,end), onSelect(id), minDuration })` render draggable/resizable blocks (drag body = move, drag edges = trim, snaps to playhead/other edges within 6px).
+
+**Backend** (Media agent, `src/editorRoutes.ts`, `src/filmstrip.ts`, `src/audio.ts`, audio part of `src/export.ts`):
+- `GET /api/filmstrip?v=&height=&start=&end=&count=` → JPEG sprite (count frames side by side, 160px tall each, evenly spaced over [start,end]); cached on disk.
+- `GET /api/waveform?v=<videoId>` (original audio) or `?asset=<assetId>` → `{ duration, peaksPerSecond, peaks:number[] 0..1 }`, cached.
+- Audio assets: `POST /api/audio/upload` (raw body, `Content-Type` audio/* or video/*, `X-Filename` header, ≤200 MB) → `{ assetId, name, duration }`; `POST /api/audio/youtube {url|videoId}` → job → result JSON `{ assetId, name, duration }`; `GET /api/audio/assets` list; files under `data/media/assets/`.
+- `POST /api/export` gains `audio?: { original:{volumeDb, muted}, tracks:[{assetId,start,trimStart,duration,volumeDb,fadeIn,fadeOut}] }` (start relative to clip start) → ffmpeg mix (`adelay`/`atrim`/`volume`/`afade`/`amix normalize=0`), original audio volume/mute applied; no audio change when omitted. Text overlays arrive merged into `ass`.
+
+### Wave 1 — backend ✅ (Media agent)
+- ✅ `GET /api/filmstrip` (`src/filmstrip.ts`): JPEG sprite, frames at slice centres, smallest cached quality (else joins the 360p download), disk-cached + immutable cache header. 40 frames of a 280s 360p video 0.8–1.2s cold, 30s window 0.3s, cached 4ms
+- ✅ `GET /api/waveform?v=|asset=`: 50 peaks/s normalised; 281s video 0.25s cold / 9ms cached; checked against a synthetic silence/tone file
+- ✅ Audio assets (`src/audio.ts`, `data/media/assets/`, excluded from pruning): raw-body upload (`X-Filename` URI-encoded; 415 wrong type, 413 >200 MB incl. chunked, 400 non-media), YouTube import job (`yt-<id>`, reused), list / stream (Range) / delete
+- ✅ Export `audio` mix: silent bed of clip length + per-track `atrim/afade/volume/adelay` → `amix normalize=0`, original volume/mute; `-filter_complex_script`. No `audio` → md5-identical to before. Verified levels/fades with ebur128 (muted + one track with offset/fades; original −12 dB exactly 12 dB down + two tracks); 120s clip with 241 keyframes + captions + mix fine
+- Notes: `src/ffmpeg.ts` gained `probeDuration`; mono uploads end up 3 dB lower after the stereo AAC upmix (left as is)
+
+### Wave 1 — editor shell ✅ (Shell agent)
+- ✅ Modules: `public/editor.js` (entry, wiring, keyboard, export), `public/editor/store.js`, `shell.js` (rails/panels/inspectors/export hooks), `preview.js`, `timeline.js`, `format.js`
+- ✅ Store: `createStore` → `{get, set(patch|fn,{history}), commit, subscribe(fn(state,prev)), undo, redo, canUndo, canRedo}`; top-level merge; drags = one undo step; undo never touches selection/view/phoneUi/quality
+- ✅ Shell: `registerTool({id, icon, label, order, mount})` (captions 10, text 20, audio 30, moments 40, format 50), `registerInspector({type, mount})`, `registerExportHook(fn(body, state))`; ctx adds `phoneFrame, notify, setRange, getSource, cropAt, videoId, duration, meta`
+- ✅ Timeline: whole video, clip highlighted, fits to clip ±15% on load/Fit; zoom up to 160 px/s (slider, ±, Ctrl+wheel), wheel scrolls, edge auto-scroll; visible-only drawing; filmstrip in fixed chunks per zoom level; `addTrack` / `blocks` helper (move, trim, snap, one undo step, delete)
+- ✅ Verified in headless Chrome: no page scroll at 1440×900 / 1280×720, no sideways scroll at 390px; presets + undo/redo; handles; ruler seek; filmstrip; captions on overlay; moments pick; auto reframe 4s; quality switch; 9:16 export via UI → 1080×1920, 10.05s, h264+aac with keyframes
+- Placeholder Text/Audio tools removed by the coordinator before wave 2
+
+### Wave 2 contract addition — ASS layers
+Captions own the only subtitle renderer (JASSUB on `overlayCanvas`) and the export ASS. `public/captions.js` exposes (on the object returned by `mountCaptions`) `addAssLayer(getLayer)` where `getLayer(state) → { styles: string[] /* full "Style:" lines */, events: [{ start, end /* absolute s */, style, text /* ASS dialogue text incl. overrides */, layer?: number }] }`. Captions merge every layer into both the live preview ASS and `assForExport()` (PlayRes = output size; times converted exactly like captions), and re-render when `requestRender()` (also on the returned object) is called or the store changes. The captions object is available to other tools as `ctx.captions` (set by editor.js).
+
+### Wave 2 — phone mode + project ✅ (Phone agent)
+- ✅ `public/editor/phone.js/.css`: Basic/Phone popover (mode cards, App select TikTok / Reels / Shorts, Apply opacity), generic-shape app overlays (no logos) scaled in container units, `pointer-events:none`; non-9:16 outputs letterboxed inside the 9:16 screen; **Safe zone** toggle in both modes (approximate fractions: TikTok .08/.14/.25/.06, Reels .14/.14/.35/.06, Shorts .10/.15/.28/.05 top/right/bottom/left); overlay settings in `localStorage editor:phone`
+- ✅ `public/editor/project.js`: autosave per video (`project:<id>`, v1, debounced, flushed on pagehide/hidden), restored into the store's initial state before the source loads (no double source load, no extra undo step)
+  - URL range vs saved: compared against the section the project was **opened from** — same section (reload) keeps your trim; a different section from the home page takes the URL range but keeps format/crop/captions/texts/audio (keyframes dropped if start moved); no URL range → saved range
+  - Toast "Project restored · Start over" (Start over = one undoable reset; untouched editor saves nothing); header "Saving… / Saved / Not saved"
+- ✅ Verified headless: 3 apps at 1440×900 / 1280×720 / 2×, popover incl. 390px, opacity, safe zones, crop drag in phone mode; save → reload restore (1:1, crop, start +2s, Reels), Start over + undo, new-section rule, caption edit persisted, storage throwing → editor still works
+- ⬜ Found: after Undo the playhead can sit outside the restored range (general undo behaviour) — final pass
+
+### Wave 2 — text tool ✅ (Text agent)
+- ✅ `public/editor/text.js/.css`: Add text + 4 preset tabs (Trending / Basic / Outline / Background) × 6 tiles drawn in the real style; texts in the store; Text track (order 30, up to 3 rows for overlaps); preview selection frame with centre snapping, drag to move (only when selected — crop drag unaffected), double-click edit, Delete; inspector (text, font, size, B/I/uppercase, align, colour, outline, shadow, box + opacity, entrance none/fade/pop/rise, start/end, delete)
+- ✅ Rendered through captions' `addAssLayer` (events on layer ≥10); own line wrapping with canvas `measureText` + `\q2` so preview, export and selection box break lines identically
+- ✅ Verified: timeline move/trim + undo/redo, drag `\pos(540,576)→(700,1056)`, inspector edits, 9:16 export with 3 text layers + a caption → preview and export frames identical at 3 / 9 / 13.5s, nothing at 6s; 1440 / 1280 / 390px
+- ⬜ Not verified: rise/fade in export, Hindi/Urdu text layers, text drag in phone mode, restoring a project with texts
+
+### Wave 2 — captions ✅ (Captions agent)
+- ✅ `public/captions.js` rewritten onto the store (`captions:{segments:[{id,start,end,text,words?,style?}], style, applyToAll, source?}`) — undoable, saved with the project; `mountCaptions(panel, ctx)` → `{sync, assForExport, getSegments, addAssLayer, requestRender}`, `ctx.captions` set in editor.js
+- ✅ `public/editor/captionsTrack.js`: caption blocks (move / trim clamped to neighbours via `bounds` as a function — small addition to `timeline.blocks`), select + seek, Delete, double-click edit, dashed blocks for per-caption styles; list ↔ timeline ↔ preview in sync while playing
+- ✅ Left panel: YouTube captions / Transcribe, in-clip list with inline edit, split/merge, **Delete all** and **Regenerate** (undo instead of confirm dialogs)
+- ✅ `public/editor/captionsInspector.js`: Basic tab = visual grid of 17 presets + None (thumbnails drawn in the real style) with **Apply to all** (off → selected caption gets its own style); Advanced = fine controls; style system gained shadow, glow and an "Active word" highlight animation
+- ✅ Verified: 90 YouTube lines, transcribe 12s (Spanish) with word timings, drag clamps, undo per drag, sync over 6 samples, split/merge/delete-all/regenerate + undo, per-caption style, test ASS layer in preview + export, 9:16 export 1080×1920 30.03s → frames match preview for Neon / Hype / Karaoke incl. highlight progress
+- ⬜ Not verified: isolate-vocals transcribe, Hindi/Urdu in new presets, keyboard-only preset grid
+- ⬜ Track order: the Audio agent's "Original" waveform track sits between Video and Captions — captions should sit right under the video (final pass)
+
+### Wave 2 — audio ✅ (Audio agent)
+- ✅ `public/editor/audio.js/.css`: panel with upload (picker + drag-drop, progress, cancel), From YouTube import, library (search, in-use tag, preview play, + add at playhead, in-panel delete confirm); "Original" track (order 15, waveform + mute) and "Audio" track (order 40, fade-shaped waveforms, move / trim both edges, up to 4 rows); inspector (volume −60..+12 dB, fades, reset, start / trim / length, delete; original volume + mute); every change one undo step
+- ✅ Preview playback: WebAudio sources scheduled against the video clock, gain ramps for fades, latency compensation, resync on play/seek/loop/rate/stall/drift; original boost above 0 dB via a lazily created media-element gain
+- ✅ Export hook adds `audio` only when changed; skips tracks past the clip end or with deleted assets
+- ✅ Verified: uploads (mp3 picker, drag-drop, throttled wav progress), YouTube import; edits + undo/redo; scheduling 64.000 for a track at +4.0, seek + loop rescheduling; exports measured: tone −39.34 dB vs −39.35 expected, fades within 0.02 dB, offsets 0.0 ms, gains −0.13 / −10.07 vs 0 / −10, original −12 dB → 12.08 dB lower, no-change export has no `audio` key
+- ⬜ Not verified: sync by ear (headless has a fake audio device), phone touch, client-side size/type errors, hour-long file preview (decodes whole file in memory)
+- ⬜ `timeline.blocks` uses one bound for all drag types → a trim past the file start/end overshoots on screen until release (final pass)
+
+### Final pass — review (read-only reviewer) + server fixes (coordinator)
+Review: 17 findings (1 medium, rest low); no XSS, no path traversal, ASS text escaping sound, upload size limit enforced while streaming. Frontend findings handed to the integration agent; server ones fixed here:
+- ✅ Original waveform decoded from whichever source quality is cached/in flight (`anySource`, moved from filmstrip.ts to media.ts) — no second YouTube audio download when the editor opens (it used both download slots and delayed auto reframe)
+- ✅ Waveform cache written to `.tmp` + rename; a corrupt cache is treated as a miss (was a permanent 502)
+- ✅ Waveform PCM streamed in chunks (was the whole file in memory + a synchronous loop — ~172 MB and a blocked event loop for 3 h of audio)
+- ✅ Uploads decoded with `-format_whitelist` (media containers only) — an HLS playlist upload could make ffmpeg read other local files (matters with `HOST=0.0.0.0`)
+- ✅ `data/media/assets` left out of the video-cache size total (a big audio library evicted every video older than 10 min on each prune)
+- ✅ Verified: waveform 281.57s, 14,079 peaks, 0.28s cold, no leftover tmp; mp3 upload OK; `.m3u8` playlist pointing at `/etc/passwd` → 400; corrupt cache → 200 rebuilt

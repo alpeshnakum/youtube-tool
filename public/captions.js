@@ -1,40 +1,10 @@
 import { runJob } from './jobs.js';
-import { parseTime } from './time.js';
-
-// Same TTFs are loaded by JASSUB here and by libass on export (fontsdir=public/fonts), so the
-// preview and the burned-in result pick identical glyphs.
-const FONTS = [
-  { name: 'Montserrat Black', label: 'Montserrat Black', bold: 0, scripts: ['latin'] },
-  { name: 'Montserrat ExtraBold', label: 'Montserrat ExtraBold', bold: 0, scripts: ['latin'] },
-  { name: 'Inter', label: 'Inter Bold', bold: 1, scripts: ['latin'] },
-  { name: 'Poppins', label: 'Poppins Bold', bold: 1, scripts: ['latin', 'deva'] },
-  { name: 'Poppins Black', label: 'Poppins Black', bold: 0, scripts: ['latin', 'deva'] },
-  { name: 'Bebas Neue', label: 'Bebas Neue', bold: 0, scripts: ['latin'] },
-  { name: 'Anton', label: 'Anton', bold: 0, scripts: ['latin'] },
-  { name: 'Hind', label: 'Hind Bold (Hindi)', bold: 1, scripts: ['latin', 'deva'] },
-  { name: 'Lateef', label: 'Lateef Bold (Urdu)', bold: 1, scripts: ['latin', 'arab'] },
-];
-// JASSUB has no per-character font fallback (only its default font) while ffmpeg falls back to
-// system fonts, so words in these scripts switch font explicitly when the style font lacks them.
-const SCRIPTS = [
-  { id: 'deva', pattern: /[\u0900-\u097F]/, font: FONTS[7] },
-  // Lateef's tall line metrics leave its letters small at a given size; 1.7× brings the letter
-  // bodies level with Hind's and close to Inter's x-height.
-  { id: 'arab', pattern: /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/, font: FONTS[8], scale: 1.7 },
-  // YouTube captions mark lyrics with \u266A/\u266B, which only Inter has.
-  { id: 'notes', pattern: /[\u266A\u266B]/, font: FONTS[2] },
-];
-const FONT_FILES = [
-  'Montserrat-Black.ttf',
-  'Montserrat-ExtraBold.ttf',
-  'Inter-Bold.ttf',
-  'Poppins-Bold.ttf',
-  'Poppins-Black.ttf',
-  'BebasNeue-Regular.ttf',
-  'Anton-Regular.ttf',
-  'Hind-Bold.ttf',
-  'Lateef-Bold.ttf',
-];
+import { clock } from './editor/timeline.js';
+import { registerInspector } from './editor/shell.js';
+import { mountCaptionsTrack } from './editor/captionsTrack.js';
+import { mountCaptionInspector } from './editor/captionsInspector.js';
+import { FONTS, SCRIPTS, fontByName, hex2, assColor, assText } from './editor/ass.js';
+import { clamp, el, newId } from './editor/util.js';
 
 const LANGUAGES = [
   ['auto', 'Detect language'],
@@ -61,6 +31,7 @@ const ANIMATIONS = [
   ['fade', 'Fade'],
   ['pop', 'Pop'],
   ['karaoke', 'Karaoke highlight'],
+  ['highlight', 'Active word'],
   ['reveal', 'Word by word'],
 ];
 
@@ -71,6 +42,8 @@ const BASE_STYLE = {
   highlight: '#ffd43b',
   outline: '#000000',
   outlineWidth: 3,
+  shadow: 0,
+  blur: 0,
   box: false,
   boxColor: '#000000',
   boxOpacity: 60,
@@ -82,51 +55,66 @@ const BASE_STYLE = {
 };
 
 const PRESETS = [
+  { id: 'none', label: 'None', style: { outlineWidth: 0 } },
   { id: 'classic', label: 'Classic', style: {} },
   {
     id: 'bold-pop',
     label: 'Bold Pop',
     style: { font: 'Montserrat Black', size: 7, outlineWidth: 6, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'pop' },
   },
-  {
-    id: 'karaoke',
-    label: 'Karaoke',
-    style: { font: 'Poppins Black', size: 5.5, outlineWidth: 5, maxWords: 4, animation: 'karaoke' },
-  },
+  { id: 'karaoke', label: 'Karaoke', style: { font: 'Poppins Black', size: 5.5, outlineWidth: 5, maxWords: 4, animation: 'karaoke' } },
   {
     id: 'word',
     label: 'Word by word',
     style: { font: 'Anton', size: 8, highlight: '#4ade80', outlineWidth: 6, position: 'middle', offset: 10, uppercase: true, maxWords: 3, animation: 'reveal' },
   },
   {
-    id: 'boxed',
-    label: 'Boxed lyrics',
-    style: { font: 'Poppins', size: 4.2, outlineWidth: 2, box: true, boxOpacity: 65, offset: 14, maxWords: 8, animation: 'fade' },
+    id: 'highlight',
+    label: 'Yellow highlight',
+    style: { font: 'Montserrat Black', size: 6, outlineWidth: 6, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'highlight' },
+  },
+  { id: 'boxed', label: 'Boxed', style: { font: 'Poppins', size: 4.2, outlineWidth: 2, box: true, boxOpacity: 65, offset: 14, maxWords: 8, animation: 'fade' } },
+  {
+    id: 'neon',
+    label: 'Neon',
+    style: { font: 'Poppins Black', size: 5.5, outline: '#ff2bd6', outlineWidth: 4, blur: 5, maxWords: 4, animation: 'fade' },
+  },
+  { id: 'outline', label: 'Outline', style: { font: 'Anton', size: 7.5, outlineWidth: 9, position: 'middle', offset: 12, uppercase: true, maxWords: 3 } },
+  { id: 'shadow', label: 'Shadow', style: { font: 'Montserrat ExtraBold', size: 5.2, outlineWidth: 0, shadow: 7, maxWords: 5 } },
+  { id: 'minimal', label: 'Minimal', style: { size: 3.6, outlineWidth: 0, shadow: 2, offset: 10, maxWords: 8, animation: 'fade' } },
+  {
+    id: 'punch',
+    label: 'Uppercase punch',
+    style: { font: 'Bebas Neue', size: 10, outlineWidth: 5, position: 'middle', offset: 0, uppercase: true, maxWords: 2, animation: 'pop' },
+  },
+  {
+    id: 'hype',
+    label: 'Hype',
+    style: { font: 'Anton', size: 8, color: '#ffd43b', outlineWidth: 7, position: 'middle', offset: 10, uppercase: true, maxWords: 2, animation: 'pop' },
+  },
+  { id: 'subtitle', label: 'Subtitle', style: { size: 3.8, outlineWidth: 0, box: true, boxOpacity: 55, offset: 8, maxWords: 10 } },
+  {
+    id: 'red-box',
+    label: 'Red box',
+    style: { font: 'Poppins Black', size: 5, box: true, boxColor: '#ff3b5c', boxOpacity: 100, position: 'middle', offset: 14, uppercase: true, maxWords: 3, animation: 'pop' },
+  },
+  { id: 'typewriter', label: 'Typewriter', style: { font: 'Poppins', size: 4.8, highlight: '#ffffff', outlineWidth: 4, maxWords: 6, animation: 'reveal' } },
+  {
+    id: 'ice',
+    label: 'Ice glow',
+    style: { font: 'Montserrat Black', size: 5.5, highlight: '#7dd3fc', outline: '#38bdf8', outlineWidth: 4, blur: 5, uppercase: true, maxWords: 3, animation: 'highlight' },
+  },
+  {
+    id: 'lime',
+    label: 'Lime karaoke',
+    style: { font: 'Montserrat Black', size: 6, highlight: '#a3e635', outlineWidth: 6, position: 'middle', offset: 12, uppercase: true, maxWords: 3, animation: 'karaoke' },
   },
 ];
 
 const DEFAULT_OFFSET = { top: 12, middle: 0, bottom: 18 };
+const MIN_LENGTH = 0.2;
 
-const el = (tag, props = {}, children = []) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-};
-
-const clock = (seconds) => {
-  const s = Math.max(0, seconds);
-  const m = Math.floor(s / 60);
-  return `${m}:${(s - m * 60).toFixed(2).padStart(5, '0')}`;
-};
-
-/* ---------- ASS ---------- */
-
-const hex2 = (n) => Math.round(n).toString(16).padStart(2, '0').toUpperCase();
-
-function assColor(hex, alpha = 0) {
-  const [r, g, b] = [1, 3, 5].map((i) => hex.slice(i, i + 2).toUpperCase());
-  return `&H${hex2(alpha)}${b}${g}${r}&`;
-}
+const resolveStyle = (style) => ({ ...BASE_STYLE, ...style });
 
 function assTime(seconds) {
   const cs = Math.max(0, Math.round(seconds * 100));
@@ -135,8 +123,6 @@ function assTime(seconds) {
   const s = Math.floor((cs % 6000) / 100);
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
 }
-
-const assText = (text) => text.replace(/\\/g, '\u29F5').replace(/\{/g, '(').replace(/\}/g, ')');
 
 function scriptFont(text, font, size) {
   const script = SCRIPTS.find((s) => !font.scripts.includes(s.id) && s.pattern.test(text));
@@ -179,9 +165,8 @@ function toLines(segments, maxWords) {
   return lines;
 }
 
-function buildAss(segments, style, range, output) {
-  const { width, height } = output;
-  const font = FONTS.find((f) => f.name === style.font) ?? FONTS[2];
+function captionStyle(name, style, { width, height }, segments, range) {
+  const font = fontByName(style.font) ?? fontByName('Inter');
   const fontSize = Math.round((height * style.size) / 100);
   const unit = height / 1000;
   const boxAlpha = 255 * (1 - style.boxOpacity / 100);
@@ -192,6 +177,7 @@ function buildAss(segments, style, range, output) {
   const outlineColour = style.box ? assColor(style.boxColor, boxAlpha) : assColor(style.outline);
   const borderStyle = style.box ? 3 : 1;
   const outline = style.box ? Math.round(fontSize * 0.25) : (style.outlineWidth * unit).toFixed(1);
+  const shadow = (style.shadow * unit).toFixed(1);
   const margin = Math.round(width * 0.08);
 
   const [align, y] = {
@@ -200,8 +186,10 @@ function buildAss(segments, style, range, output) {
     bottom: [2, height * (1 - style.offset / 100)],
   }[style.position];
   const place = `\\an${align}\\pos(${Math.round(width / 2)},${Math.round(y)})`;
-  const shown = `\\1a&H00&\\3a&H${hex2(style.box ? boxAlpha : 0)}&`;
-  const hidden = '\\1a&HFF&\\3a&HFF&';
+  const shown = `\\1a&H00&\\3a&H${hex2(style.box ? boxAlpha : 0)}&\\4a&H80&`;
+  const hidden = '\\1a&HFF&\\3a&HFF&\\4a&HFF&';
+  const text = assColor(style.color);
+  const hl = assColor(style.highlight);
 
   const events = [];
   for (const line of toLines(segments, style.maxWords)) {
@@ -213,6 +201,7 @@ function buildAss(segments, style, range, output) {
 
     let tags = place;
     let body;
+    if (style.blur > 0) tags += `\\blur${(style.blur * unit).toFixed(1)}`;
     if (style.animation === 'fade') tags += '\\fad(120,120)';
     if (style.animation === 'pop') tags += '\\fscx60\\fscy60\\t(0,90,\\fscx108\\fscy108)\\t(90,170,\\fscx100\\fscy100)';
 
@@ -227,36 +216,73 @@ function buildAss(segments, style, range, output) {
           return `${gap > 0 ? `{\\k${gap}}` : ''}{\\k${Math.round(to - from)}}${w.text}`;
         })
         .join(' ');
-    } else if (style.animation === 'reveal') {
-      const text = assColor(style.color);
-      const hl = assColor(style.highlight);
+    } else if (style.animation === 'reveal' || style.animation === 'highlight') {
+      // Reveal hides words until they are spoken; highlight shows the line and colours the spoken word.
+      const [before, on] = style.animation === 'reveal' ? [`${hidden}\\1c${hl}`, shown] : [`\\1c${text}`, `\\1c${hl}`];
       body = words
         .map((w) => {
-          const on = ms(w.start);
-          const off = Math.max(on + 1, ms(w.end));
-          return `{${hidden}\\1c${hl}\\t(${on},${on + 1},${shown})\\t(${off},${off + 1},\\1c${text})}${w.text}`;
+          const from = ms(w.start);
+          const to = Math.max(from + 1, ms(w.end));
+          return `{${before}\\t(${from},${from + 1},${on})\\t(${to},${to + 1},\\1c${text})}${w.text}`;
         })
         .join(' ');
     } else {
       body = words.map((w) => w.text).join(' ');
     }
 
-    events.push(`Dialogue: 0,${assTime(start - range.start)},${assTime(end - range.start)},Caption,,0,0,0,,{${tags}}${body}`);
+    events.push(`Dialogue: 0,${assTime(start - range.start)},${assTime(end - range.start)},${name},,0,0,0,,{${tags}}${body}`);
+  }
+
+  return {
+    style: `Style: ${name},${font.name},${fontSize},${primary},${secondary},${outlineColour},&H80000000&,${font.bold ? -1 : 0},0,0,0,100,100,0,0,${borderStyle},${outline},${shadow},2,${margin},${margin},0,1`,
+    events,
+  };
+}
+
+// One ASS for preview and export: a style per distinct caption style (per-caption overrides),
+// then every registered layer (text overlays…) with its times converted the same way.
+function buildAss(state, layers) {
+  const { captions, range, output } = state;
+  const groups = new Map();
+  for (const segment of captions.segments) {
+    const style = resolveStyle(segment.style ?? captions.style);
+    const key = JSON.stringify(style);
+    if (!groups.has(key)) groups.set(key, { style, segments: [] });
+    groups.get(key).segments.push(segment);
+  }
+  const styles = [];
+  const events = [];
+  [...groups.values()].forEach((group, i) => {
+    const built = captionStyle(i ? `Caption${i + 1}` : 'Caption', group.style, output, group.segments, range);
+    styles.push(built.style);
+    events.push(...built.events);
+  });
+
+  for (const getLayer of layers) {
+    const layer = getLayer(state);
+    if (!layer) continue;
+    styles.push(...(layer.styles ?? []));
+    for (const event of layer.events ?? []) {
+      if (event.end <= range.start || event.start >= range.end) continue;
+      const start = Math.max(event.start, range.start) - range.start;
+      const end = Math.min(event.end, range.end) - range.start;
+      events.push(`Dialogue: ${event.layer ?? 0},${assTime(start)},${assTime(end)},${event.style},,0,0,0,,${event.text}`);
+    }
   }
   if (!events.length) return null;
 
   return [
     '[Script Info]',
     'ScriptType: v4.00+',
-    `PlayResX: ${width}`,
-    `PlayResY: ${height}`,
+    `PlayResX: ${output.width}`,
+    `PlayResY: ${output.height}`,
     'WrapStyle: 0',
     'ScaledBorderAndShadow: yes',
     'YCbCr Matrix: None',
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Caption,${font.name},${fontSize},${primary},${secondary},${outlineColour},&H80000000&,${font.bold ? -1 : 0},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${margin},${margin},0,1`,
+    ...styles,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -265,20 +291,70 @@ function buildAss(segments, style, range, output) {
   ].join('\n');
 }
 
-/* ---------- panel ---------- */
+// Trims overlaps so every caption can be dragged between its neighbours.
+function normalise(segments) {
+  const sorted = [...segments].sort((a, b) => a.start - b.start);
+  sorted.forEach((segment, i) => {
+    const next = sorted[i + 1];
+    if (next && segment.end > next.start) segment.end = Math.max(segment.start + 0.05, next.start);
+  });
+  return sorted;
+}
 
-export function mountCaptions(ctx) {
-  const { panel, overlay, video, videoId } = ctx;
-  let segments = [];
-  let style = { ...BASE_STYLE };
-  let presetId = 'classic';
+export function mountCaptions(panel, ctx) {
+  const { store, video, overlayCanvas: overlay, videoId, duration, timeline } = ctx;
+  const layers = [];
   let renderer = null;
   let rendererLoading = null;
   let ass = null;
   let assKey = '';
   let lastTime = -1;
-  let activeIndex = -1;
+  let activeId = null;
   let busy = false;
+  let inspector = null;
+
+  const caps = () => store.get().captions;
+  const selectedId = () => (store.get().selection?.type === 'caption' ? store.get().selection.id : null);
+  const isOutputView = () => !overlay.hidden;
+  const setCaptions = (patch, opts) => store.set({ captions: { ...caps(), ...patch } }, opts);
+  const setSegments = (segments, opts) => setCaptions({ segments }, opts);
+  const updateSegment = (id, patch, opts) => setSegments(caps().segments.map((s) => (s.id === id ? { ...s, ...patch } : s)), opts);
+  const select = (id) => store.set({ selection: { type: id ? 'caption' : null, id } }, { history: false });
+
+  function selectAndSeek(id) {
+    const segment = caps().segments.find((s) => s.id === id);
+    if (!segment) return;
+    select(id);
+    ctx.seek(segment.start);
+  }
+
+  // Clamped between the neighbours; word timings stretch with the caption.
+  function retime(id, start, end, opts) {
+    const segments = caps().segments;
+    const i = segments.findIndex((s) => s.id === id);
+    if (i === -1) return;
+    const segment = segments[i];
+    const lo = segments[i - 1]?.end ?? 0;
+    const hi = segments[i + 1]?.start ?? duration;
+    const s = clamp(start, lo, Math.max(lo, hi - MIN_LENGTH));
+    const e = clamp(end, s + MIN_LENGTH, Math.max(s + MIN_LENGTH, hi));
+    const k = (e - s) / (segment.end - segment.start || 1);
+    const words = segment.words?.map((w) => ({ ...w, start: s + (w.start - segment.start) * k, end: s + (w.end - segment.start) * k }));
+    updateSegment(id, { start: s, end: e, ...(words && { words }) }, opts);
+  }
+
+  function remove(id) {
+    setSegments(caps().segments.filter((s) => s.id !== id));
+    if (selectedId() === id) select(null);
+  }
+
+  // Apply to all: one shared style and no overrides; otherwise only the selected caption changes.
+  function applyStyle(style, opts) {
+    const { applyToAll, segments } = caps();
+    const id = selectedId();
+    if (applyToAll || !id) setCaptions({ style, segments: segments.map(({ style: _, ...s }) => s) }, opts);
+    else updateSegment(id, { style }, opts);
+  }
 
   const status = el('p', { className: 'cap-note', hidden: true });
   const setStatus = (text) => {
@@ -286,7 +362,7 @@ export function mountCaptions(ctx) {
     status.hidden = !text;
   };
 
-  const youtubeBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'YouTube captions' });
+  const youtubeBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost cap-source', textContent: 'YouTube captions' });
   const language = el(
     'select',
     { className: 'cap-select', ariaLabel: 'Spoken language' },
@@ -297,253 +373,214 @@ export function mountCaptions(ctx) {
   const vocalsLabel = el('label', { className: 'cap-check', hidden: true }, [vocals, 'Song — isolate vocals first']);
   const setupHint = el('p', { className: 'cap-hint', hidden: true, textContent: 'Transcription needs whisper.cpp: run scripts/setup-captions.sh.' });
 
-  const presetRow = el(
-    'div',
-    { className: 'cap-presets' },
-    PRESETS.map((p) =>
-      el('button', { type: 'button', className: 'chip', textContent: p.label, onclick: () => applyPreset(p.id) })
-    )
-  );
-  presetRow.children[0].setAttribute('aria-pressed', 'true');
-
-  const controls = {};
-  const control = (key, label, input) => {
-    controls[key] = input;
-    input.addEventListener('input', () => {
-      const value = input.type === 'checkbox' ? input.checked : input.type === 'range' || input.type === 'number' ? Number(input.value) : input.value;
-      if (key === 'maxWords' && !(value >= 1)) return;
-      style[key] = value;
-      if (key === 'position') {
-        style.offset = DEFAULT_OFFSET[value];
-        syncControls();
-      }
-      presetId = null;
-      markPreset();
-      refresh();
-    });
-    return el('label', { className: `cap-field${input.type === 'checkbox' ? ' cap-field--check' : ''}` }, [
-      el('span', { textContent: label }),
-      input,
-    ]);
-  };
-  const range = (min, max, step) => el('input', { type: 'range', min, max, step });
-  const color = () => el('input', { type: 'color' });
-  const select = (options) =>
-    el(
-      'select',
-      {},
-      options.map(([value, label]) => el('option', { value, textContent: label }))
-    );
-
-  const styleGrid = el('div', { className: 'cap-grid' }, [
-    control('font', 'Font', select(FONTS.map((f) => [f.name, f.label]))),
-    control('animation', 'Animation', select(ANIMATIONS)),
-    control('size', 'Size', range(2, 12, 0.1)),
-    control('maxWords', 'Words / line', el('input', { type: 'number', min: 1, max: 20, step: 1 })),
-    control('color', 'Text', color()),
-    control('highlight', 'Highlight', color()),
-    control('outline', 'Outline', color()),
-    control('outlineWidth', 'Outline width', range(0, 12, 0.5)),
-    control('box', 'Box', el('input', { type: 'checkbox' })),
-    control('boxColor', 'Box colour', color()),
-    control('boxOpacity', 'Box opacity', range(0, 100, 5)),
-    control('uppercase', 'Uppercase', el('input', { type: 'checkbox' })),
-    control('position', 'Position', select([['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']])),
-    control('offset', 'Offset', range(0, 45, 1)),
-  ]);
-
   const count = el('span', { className: 'cap-count' });
-  const addBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Add at playhead' });
-  const clearBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Clear' });
-  const list = el('ol', { className: 'cap-list' });
-  const empty = el('p', { className: 'cap-hint', textContent: 'No captions yet. Load them from YouTube or transcribe the selected range.' });
+  const addBtn = el('button', { type: 'button', className: 'cap-link', textContent: '+ Add', title: 'Add a caption at the playhead' });
+  const styleBtn = el('button', { type: 'button', className: 'cap-link', textContent: 'Style', title: 'Open caption presets' });
+  const list = el('ol', { className: 'cap-lines' });
+  const empty = el('p', { className: 'cap-hint cap-empty', textContent: 'No captions yet. Load them from YouTube or transcribe the clip.' });
+  const deleteAllBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Delete all' });
+  const regenerateBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Regenerate' });
 
+  panel.classList.add('cap-panel');
   panel.replaceChildren(
     el('h2', { className: 'ed-panel__title', textContent: 'Captions' }),
-    el('div', { className: 'cap-row' }, [youtubeBtn]),
-    el('div', { className: 'cap-row' }, [language, transcribeBtn]),
-    vocalsLabel,
-    setupHint,
-    status,
-    el('details', { className: 'cap-style' }, [el('summary', { textContent: 'Style' }), presetRow, styleGrid]),
-    el('div', { className: 'cap-row cap-row--list' }, [count, addBtn, clearBtn]),
+    el('div', { className: 'cap-sources' }, [
+      youtubeBtn,
+      el('div', { className: 'cap-row' }, [language, transcribeBtn]),
+      vocalsLabel,
+      setupHint,
+      status,
+    ]),
+    el('div', { className: 'cap-head' }, [count, addBtn, styleBtn]),
     empty,
-    list
+    list,
+    el('div', { className: 'cap-foot' }, [deleteAllBtn, regenerateBtn])
   );
 
-  function syncControls() {
-    for (const [key, input] of Object.entries(controls)) {
-      if (input.type === 'checkbox') input.checked = style[key];
-      else input.value = style[key];
-    }
-    const middle = style.position === 'middle';
-    controls.offset.min = middle ? -30 : 0;
-    controls.offset.max = middle ? 30 : 45;
-    controls.offset.value = style.offset;
-    for (const key of ['boxColor', 'boxOpacity']) controls[key].disabled = !style.box;
-    controls.outlineWidth.disabled = style.box;
+  const rows = new Map();
+  const ICONS = {
+    split: '<path d="M12 3v18M5 8l-3 4 3 4M19 8l3 4-3 4" />',
+    merge: '<path d="M4 12h16M8 7l-4 5 4 5M16 7l4 5-4 5" />',
+    delete: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+  function makeRow(id) {
+    const time = el('button', { type: 'button', className: 'cap-line__time mono' });
+    const text = el('textarea', { className: 'cap-line__text', rows: 1, spellcheck: false });
+    const action = (name, title, onclick) => el('button', { type: 'button', className: 'cap-act', title, ariaLabel: title, innerHTML: icon(name), onclick });
+    const merge = action('merge', 'Merge with next', () => mergeNext(id));
+    const item = el('li', { className: 'cap-line' }, [
+      time,
+      text,
+      el('div', { className: 'cap-line__acts' }, [action('split', 'Split at playhead', () => split(id)), merge, action('delete', 'Delete caption', () => remove(id))]),
+    ]);
+    text.addEventListener('input', () => updateSegment(id, { text: text.value.replace(/\s+/g, ' ').trim() }, { history: false }));
+    text.addEventListener('change', () => store.commit());
+    item.addEventListener('click', (event) => {
+      if (event.target.closest('.cap-line__acts')) return;
+      if (selectedId() !== id) selectAndSeek(id);
+    });
+    return { item, time, text, merge };
   }
 
-  function markPreset() {
-    PRESETS.forEach((p, i) => presetRow.children[i].setAttribute('aria-pressed', String(p.id === presetId)));
+  function inClip(segment, range) {
+    return segment.end > range.start && segment.start < range.end;
   }
-
-  function applyPreset(id) {
-    presetId = id;
-    style = { ...BASE_STYLE, ...PRESETS.find((p) => p.id === id).style };
-    syncControls();
-    markPreset();
-    refresh();
-  }
-
-  /* ---------- list ---------- */
 
   function renderList() {
-    count.textContent = `${segments.length} caption${segments.length === 1 ? '' : 's'}`;
-    empty.hidden = segments.length > 0;
-    clearBtn.disabled = !segments.length;
-    activeIndex = -1;
-    list.replaceChildren(...segments.map((segment, i) => row(segment, i)));
-  }
+    const { captions, range } = store.get();
+    const shown = captions.segments.filter((s) => inClip(s, range));
+    const total = captions.segments.length;
+    count.textContent = `${shown.length} line${shown.length === 1 ? '' : 's'} in clip${total > shown.length ? ` · ${total} total` : ''}`;
+    empty.hidden = total > 0;
+    deleteAllBtn.disabled = !total;
+    styleBtn.disabled = !shown.length;
 
-  function timeInput(segment, key, label) {
-    const input = el('input', { className: 'cap-time', value: clock(segment[key]), ariaLabel: label, inputMode: 'decimal' });
-    input.addEventListener('change', () => {
-      const value = parseTime(input.value);
-      const ok = Number.isFinite(value) && (key === 'start' ? value < segment.end : value > segment.start);
-      if (ok) {
-        segment[key] = value;
-        // Word timings outside the new bounds would render at the wrong moment.
-        if (segment.words && (segment.words[0].start < segment.start || segment.words.at(-1).end > segment.end)) delete segment.words;
-        segments.sort((a, b) => a.start - b.start);
-        renderList();
-        refresh();
-      } else {
-        input.value = clock(segment[key]);
+    const seen = new Set();
+    shown.forEach((segment, i) => {
+      seen.add(segment.id);
+      let row = rows.get(segment.id);
+      if (!row) {
+        row = makeRow(segment.id);
+        rows.set(segment.id, row);
       }
+      row.time.textContent = clock(segment.start);
+      if (document.activeElement !== row.text) row.text.value = segment.text;
+      row.merge.disabled = segment === captions.segments.at(-1);
+      if (list.children[i] !== row.item) list.insertBefore(row.item, list.children[i] ?? null);
     });
-    return input;
+    for (const [id, row] of rows) {
+      if (seen.has(id)) continue;
+      row.item.remove();
+      rows.delete(id);
+    }
+    markRows();
   }
 
-  function row(segment, i) {
-    const text = el('textarea', { className: 'cap-text', value: segment.text, rows: 2, ariaLabel: `Caption ${i + 1} text` });
-    text.addEventListener('input', () => {
-      segment.text = text.value.replace(/\s+/g, ' ').trim();
-      refresh();
-    });
-    const action = (label, title, onclick, disabled = false) =>
-      el('button', { type: 'button', className: 'cap-act', textContent: label, title, ariaLabel: title, onclick, disabled });
-
-    const item = el('li', { className: 'cap-item' }, [
-      el('div', { className: 'cap-item__times' }, [timeInput(segment, 'start', 'Start'), el('span', { textContent: '–' }), timeInput(segment, 'end', 'End')]),
-      text,
-      el('div', { className: 'cap-item__acts' }, [
-        action('Split', 'Split at playhead', () => split(i)),
-        action('Merge', 'Merge with next', () => merge(i), i === segments.length - 1),
-        action('Delete', 'Delete caption', () => remove(i)),
-      ]),
-    ]);
-    item.addEventListener('click', (event) => {
-      if (event.target.closest('button, input, textarea')) return;
-      video.currentTime = segment.start;
-    });
-    text.addEventListener('focus', () => {
-      if (video.paused) video.currentTime = segment.start;
-    });
-    return item;
+  function markRows() {
+    const selected = selectedId();
+    for (const [id, row] of rows) {
+      row.item.classList.toggle('is-selected', id === selected);
+      row.item.classList.toggle('is-active', id === activeId);
+    }
   }
 
-  function split(i) {
+  // Keeps a row in view inside the list's own scroll area (not the page).
+  function reveal(id) {
+    const row = rows.get(id);
+    if (!row || list.scrollHeight <= list.clientHeight) return;
+    const top = row.item.offsetTop;
+    if (top >= list.scrollTop && top + row.item.offsetHeight <= list.scrollTop + list.clientHeight) return;
+    list.scrollTo({ top: top - list.clientHeight / 3, behavior: 'smooth' });
+  }
+
+  function split(id) {
+    const segments = caps().segments;
+    const i = segments.findIndex((s) => s.id === id);
     const segment = segments[i];
     const t = video.currentTime;
     if (!(t > segment.start + 0.05 && t < segment.end - 0.05)) {
-      setStatus('Move the playhead inside that caption to split it.');
+      ctx.notify('Move the playhead inside that caption to split it.');
       return;
     }
     const words = wordsOf(segment);
     let cut = words.findIndex((w) => (w.start + w.end) / 2 >= t);
     if (cut <= 0) cut = Math.min(1, words.length - 1);
     if (cut <= 0) {
-      setStatus('A one-word caption cannot be split.');
+      ctx.notify('A one-word caption cannot be split.');
       return;
     }
-    const make = (part, start, end) => ({ start, end, text: part.map((w) => w.text).join(' '), words: part });
-    segments.splice(i, 1, make(words.slice(0, cut), segment.start, t), make(words.slice(cut), t, segment.end));
-    setStatus('');
-    renderList();
-    refresh();
+    const make = (part, start, end, partId) => ({ ...segment, id: partId, start, end, text: part.map((w) => w.text).join(' '), words: part });
+    setSegments(segments.toSpliced(i, 1, make(words.slice(0, cut), segment.start, t, id), make(words.slice(cut), t, segment.end, newId())));
   }
 
-  function merge(i) {
+  function mergeNext(id) {
+    const segments = caps().segments;
+    const i = segments.findIndex((s) => s.id === id);
     const [a, b] = [segments[i], segments[i + 1]];
-    segments.splice(i, 2, {
-      start: a.start,
-      end: Math.max(a.end, b.end),
-      text: `${a.text} ${b.text}`,
-      words: [...wordsOf(a), ...wordsOf(b)],
-    });
-    renderList();
-    refresh();
-  }
-
-  function remove(i) {
-    segments.splice(i, 1);
-    renderList();
-    refresh();
+    if (!b) return;
+    setSegments(
+      segments.toSpliced(i, 2, { ...a, end: Math.max(a.end, b.end), text: `${a.text} ${b.text}`, words: [...wordsOf(a), ...wordsOf(b)] })
+    );
   }
 
   addBtn.addEventListener('click', () => {
+    const segments = caps().segments;
     const t = video.currentTime;
+    if (segments.some((s) => t >= s.start && t < s.end)) {
+      ctx.notify('The playhead is on a caption already. Move it to a gap to add one.');
+      return;
+    }
     const next = segments.find((s) => s.start > t);
-    segments.push({ start: t, end: Math.max(t + 0.3, Math.min(t + 2, next?.start ?? Infinity)), text: 'New caption' });
-    segments.sort((a, b) => a.start - b.start);
-    renderList();
-    refresh();
-    list.children[segments.findIndex((s) => s.start === t)]?.querySelector('textarea')?.select();
+    const end = Math.min(t + 2, next?.start ?? duration);
+    if (end - t < MIN_LENGTH) {
+      ctx.notify('Not enough room before the next caption.');
+      return;
+    }
+    const id = newId();
+    setSegments(normalise([...segments, { id, start: t, end, text: 'New caption' }]));
+    select(id);
+    rows.get(id)?.text.select();
   });
 
-  clearBtn.addEventListener('click', () => {
-    if (!confirm('Remove all captions?')) return;
-    segments = [];
-    renderList();
-    refresh();
+  styleBtn.addEventListener('click', () => {
+    const { captions, range } = store.get();
+    const id = selectedId() ?? activeId ?? captions.segments.find((s) => inClip(s, range))?.id;
+    if (id) select(id);
   });
 
-  function load(result, label) {
-    segments = result.segments.map((s) => ({ ...s }));
-    renderList();
-    refresh();
+  deleteAllBtn.addEventListener('click', () => {
+    const n = caps().segments.length;
+    setSegments([]);
+    select(null);
+    ctx.notify(`Deleted ${n} caption${n === 1 ? '' : 's'}. Undo with Ctrl+Z.`);
+  });
+
+  regenerateBtn.addEventListener('click', () => (caps().source === 'transcribe' ? transcribe() : fetchYoutube()));
+
+  function load(result, label, source) {
+    const segments = normalise(
+      result.segments.map((s) => ({ id: newId(), start: s.start, end: s.end, text: s.text, ...(s.words?.length && { words: s.words }) }))
+    );
+    const replaced = caps().segments.length;
+    setCaptions({ segments, source });
+    select(null);
     const words = segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0);
-    setStatus(`${label}: ${segments.length} captions, ${words} words (${result.language}).`);
+    setStatus(`${label}: ${segments.length} captions, ${words} words (${result.language}).${replaced ? ' Undo brings the old ones back.' : ''}`);
   }
 
   function setBusy(value) {
     busy = value;
     youtubeBtn.disabled = value;
     transcribeBtn.disabled = value || transcribeBtn.dataset.unavailable === 'true';
+    syncRegenerate();
   }
 
-  const replaceOk = () => !segments.length || confirm('Replace the current captions?');
+  function syncRegenerate() {
+    const source = caps().source;
+    regenerateBtn.disabled = busy || !source || (source === 'transcribe' && transcribeBtn.dataset.unavailable === 'true');
+  }
 
-  youtubeBtn.addEventListener('click', async () => {
-    if (busy || !replaceOk()) return;
+  async function fetchYoutube() {
+    if (busy) return;
     setBusy(true);
     setStatus('Fetching YouTube captions…');
     try {
       const response = await fetch(`/api/captions/youtube?v=${encodeURIComponent(videoId)}`);
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || 'Could not load captions.');
-      load(payload, `YouTube ${payload.kind === 'auto' ? 'auto captions' : 'captions'}`);
+      load(payload, `YouTube ${payload.kind === 'auto' ? 'auto captions' : 'captions'}`, 'youtube');
     } catch (error) {
       setStatus(error.message);
     } finally {
       setBusy(false);
     }
-  });
+  }
 
-  transcribeBtn.addEventListener('click', async () => {
-    if (busy || !replaceOk()) return;
-    const { start, end } = ctx.getRange();
+  async function transcribe() {
+    if (busy) return;
+    const { start, end } = store.get().range;
     setBusy(true);
     setStatus('Starting…');
     try {
@@ -558,13 +595,16 @@ export function mountCaptions(ctx) {
       );
       const response = await fetch(`/api/jobs/${job.id}/file`);
       if (!response.ok) throw new Error('The transcript expired. Transcribe again.');
-      load(await response.json(), 'Transcribed');
+      load(await response.json(), 'Transcribed', 'transcribe');
     } catch (error) {
       setStatus(error.message || 'Transcription failed.');
     } finally {
       setBusy(false);
     }
-  });
+  }
+
+  youtubeBtn.addEventListener('click', fetchYoutube);
+  transcribeBtn.addEventListener('click', transcribe);
 
   fetch('/api/captions/status')
     .then((r) => r.json())
@@ -573,10 +613,47 @@ export function mountCaptions(ctx) {
       transcribeBtn.disabled = busy || !tools.whisper;
       setupHint.hidden = tools.whisper;
       vocalsLabel.hidden = !tools.demucs;
+      syncRegenerate();
     })
     .catch(() => {});
 
-  /* ---------- preview ---------- */
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    if (event.target.closest('input, textarea, select, [contenteditable="true"], .tl-block')) return;
+    const id = selectedId();
+    if (!id) return;
+    event.preventDefault();
+    remove(id);
+  });
+
+  const track = mountCaptionsTrack({
+    store,
+    timeline,
+    duration,
+    minLength: MIN_LENGTH,
+    select: selectAndSeek,
+    retime,
+    remove,
+    edit: () => inspector?.focusText(),
+  });
+
+  registerInspector({
+    type: 'caption',
+    mount(inspectorPanel) {
+      inspector = mountCaptionInspector(inspectorPanel, {
+        store,
+        fonts: FONTS,
+        presets: PRESETS,
+        animations: ANIMATIONS,
+        defaultOffset: DEFAULT_OFFSET,
+        resolveStyle,
+        applyStyle,
+        updateSegment,
+        retime,
+        setCaptions,
+      });
+    },
+  });
 
   // Created once: JASSUB takes the canvas over with transferControlToOffscreen.
   function ensureRenderer() {
@@ -586,7 +663,7 @@ export function mountCaptions(ctx) {
         const instance = new JASSUB({
           canvas: overlay,
           subContent: ass ?? '',
-          fonts: FONT_FILES.map((f) => `/fonts/${f}`),
+          fonts: FONTS.map((f) => `/fonts/${f.file}`),
           queryFonts: false,
         });
         await instance.ready;
@@ -599,16 +676,26 @@ export function mountCaptions(ctx) {
     })();
   }
 
-  let refreshTimer = 0;
+  // At most one rebuild per frame, first change right away and the last one of the frame after,
+  // so drags and sliders update the preview live.
+  let refreshFrame = 0;
+  let refreshPending = false;
   function refresh() {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(update, 60);
+    if (refreshFrame) {
+      refreshPending = true;
+      return;
+    }
+    update();
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = 0;
+      if (!refreshPending) return;
+      refreshPending = false;
+      refresh();
+    });
   }
 
   function update() {
-    const range = ctx.getRange();
-    const output = ctx.getOutput();
-    ass = segments.length ? buildAss(segments, style, range, output) : null;
+    ass = buildAss(store.get(), layers);
     if (!ass) {
       if (renderer && assKey !== '') {
         renderer.renderer.freeTrack();
@@ -629,44 +716,63 @@ export function mountCaptions(ctx) {
   }
 
   function render(repaint = false) {
-    if (!renderer || !ctx.isOutputView()) return;
-    const { width, height } = ctx.getOutput();
-    const t = video.currentTime - ctx.getRange().start;
+    if (!renderer || !isOutputView()) return;
+    const { output, range } = store.get();
     lastTime = video.currentTime;
-    renderer.manualRender({ mediaTime: t, width, height, expectedDisplayTime: performance.now() }, repaint);
+    renderer.manualRender({ mediaTime: video.currentTime - range.start, width: output.width, height: output.height, expectedDisplayTime: performance.now() }, repaint);
   }
 
-  function highlightRow() {
+  function syncActive() {
     const t = video.currentTime;
-    const index = segments.findIndex((s) => t >= s.start && t < s.end);
-    if (index === activeIndex) return;
-    list.children[activeIndex]?.classList.remove('is-active');
-    list.children[index]?.classList.add('is-active');
-    activeIndex = index;
+    const id = caps().segments.find((s) => t >= s.start && t < s.end)?.id ?? null;
+    if (id === activeId) return;
+    activeId = id;
+    markRows();
+    track.setActive(id);
+    if (id && !video.paused && !list.matches(':hover') && !list.contains(document.activeElement)) reveal(id);
   }
 
   function loop() {
     if (video.currentTime !== lastTime) {
       render();
-      highlightRow();
+      syncActive();
     }
     requestAnimationFrame(loop);
   }
 
-  syncControls();
+  store.subscribe((next, prev) => {
+    if (next.captions !== prev.captions || next.range !== prev.range) {
+      renderList();
+      syncRegenerate();
+      syncActive();
+    }
+    if (next.selection !== prev.selection) {
+      const id = selectedId();
+      if (id && !next.captions.segments.some((s) => s.id === id)) select(null);
+      else {
+        markRows();
+        if (id) reveal(id);
+      }
+    }
+    refresh();
+  });
+
   renderList();
+  syncRegenerate();
+  refresh();
   requestAnimationFrame(loop);
 
   return {
     sync() {
-      overlay.style.visibility = ctx.isOutputView() ? '' : 'hidden';
+      overlay.style.visibility = isOutputView() ? '' : 'hidden';
       update();
     },
-    assForExport() {
-      return segments.length ? buildAss(segments, style, ctx.getRange(), ctx.getOutput()) : null;
+    assForExport: () => buildAss(store.get(), layers),
+    getSegments: () => caps().segments.map(({ start, end, text }) => ({ start, end, text })),
+    addAssLayer(getLayer) {
+      layers.push(getLayer);
+      refresh();
     },
-    getSegments() {
-      return segments.map(({ start, end, text }) => ({ start, end, text }));
-    },
+    requestRender: refresh,
   };
 }

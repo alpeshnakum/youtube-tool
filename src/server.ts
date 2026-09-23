@@ -10,6 +10,7 @@ import { ClipError } from './ytdlp';
 import { type ExportRequest, renderExport, validateExport } from './export';
 import { router as captionRoutes } from './captionRoutes';
 import { router as momentRoutes } from './momentRoutes';
+import { router as editorRoutes } from './editorRoutes';
 import { fetchSuggestions, searchVideos } from './search';
 import { getPreview } from './preview';
 
@@ -147,6 +148,7 @@ app.get('/api/source', (req, res) => {
 
 app.use(captionRoutes);
 app.use(momentRoutes);
+app.use(editorRoutes);
 
 app.post('/api/export', (req, res) => {
   let request: ExportRequest;

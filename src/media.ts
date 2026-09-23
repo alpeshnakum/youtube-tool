@@ -4,10 +4,12 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import type { Request, Response } from 'express';
 import { type Patch, idrSyncPatch } from './keyframes';
-import { createLimiter, exists } from './shared';
+import { HEIGHTS, createLimiter, exists } from './shared';
 import { runYtDlp, videoFormat } from './ytdlp';
 
 export const MEDIA_DIR = path.resolve(process.cwd(), 'data/media');
+// User audio lives beside the video cache but is never pruned.
+export const ASSETS_DIR = path.join(MEDIA_DIR, 'assets');
 const CACHE_BYTES = Number(process.env.MEDIA_CACHE_GB ?? 10) * 1024 ** 3;
 const SOURCE_TIMEOUT_MS = 3 * 60 * 60_000;
 const TOUCH_EVERY_MS = 60_000;
@@ -42,6 +44,13 @@ export function touchMedia(relative: string): void {
   if (now - (lastTouched.get(file) ?? 0) < TOUCH_EVERY_MS) return;
   lastTouched.set(file, now);
   void utimes(file, now / 1000, now / 1000).catch(() => {});
+}
+
+// For thumbnails and waveforms any cached quality will do, so the smallest one wins; otherwise
+// wait for the quality the editor is already downloading rather than start a second download.
+export async function anySource(videoId: string, height = 360): Promise<string> {
+  for (const h of HEIGHTS) if (await isCached(sourcePath(videoId, h))) return sourcePath(videoId, h);
+  return ensureSource(videoId, height);
 }
 
 export function ensureSource(videoId: string, height: number, onProgress?: (f: number) => void): Promise<string> {
@@ -154,8 +163,10 @@ function patchFor(file: string): Promise<Patch | null> {
   return patch;
 }
 
+// The audio library is the user's own material: it neither counts toward nor gets pruned from
+// the video cache.
 async function prune(keep: string): Promise<void> {
-  const dirs = await readdir(MEDIA_DIR).catch(() => []);
+  const dirs = (await readdir(MEDIA_DIR).catch(() => [])).filter((name) => path.join(MEDIA_DIR, name) !== ASSETS_DIR);
   const entries = await Promise.all(
     dirs.map(async (name) => {
       const dir = path.join(MEDIA_DIR, name);
