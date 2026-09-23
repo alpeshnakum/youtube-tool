@@ -1,8 +1,9 @@
+import { spawn } from 'node:child_process';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { runFfmpeg } from './ffmpeg';
+import { FFMPEG, runFfmpeg } from './ffmpeg';
 import { ensureAudio } from './media';
-import { diskCached, isVideoId, makeTempDir } from './shared';
+import { diskCached, exists, isVideoId, makeTempDir } from './shared';
 import { ClipError, runYtDlp } from './ytdlp';
 
 export interface Signal {
@@ -52,6 +53,16 @@ const MIN_SPACING = 5;
 const MAX_PEAKS = 100;
 const RUN_GAP = 5;
 
+const TOOLS_DIR = path.resolve(process.cwd(), '.tools');
+const EVENTS_PYTHON = path.join(TOOLS_DIR, 'audio-events/bin/python');
+const EVENTS_SCRIPT = path.resolve(process.cwd(), 'scripts/audio_events.py');
+const YAMNET = path.join(TOOLS_DIR, 'models/yamnet.tflite');
+const YAMNET_CLASSES = path.join(TOOLS_DIR, 'models/yamnet_class_map.csv');
+// YAMNet scores for a quiet audience laugh sit around 0.1 (a comedy club reaches 0.5), while
+// talk without laughter stays below 0.06.
+const EVENT_MIN = 0.08;
+const EVENTS_MAX_SECONDS = 3 * 60 * 60;
+
 const LABELS: [string, RegExp][] = [
   ['funny', /😂|🤣|💀|😆|\blo+l\b|\blmf?ao+\b|\bha(ha)+\b|\bfunn(y|iest)\b|\bhilarious\b|\bdied\b|\bdying\b/i],
   ['wow', /🔥|😱|🤯|😮|\bwo+w\b|\binsane\b|\bcrazy\b|\bomg\b|\bgoosebumps\b|\bchills\b|\bunreal\b|\bepic\b/i],
@@ -76,7 +87,7 @@ export async function collectSignals(videoId: string, opts: Options): Promise<Si
   };
   report();
 
-  const [comments, loudness] = await Promise.allSettled([
+  const [comments, loudness, events] = await Promise.allSettled([
     abortable(fetchComments(videoId), signal).finally(() => {
       parts.comments = 1;
       report();
@@ -88,14 +99,20 @@ export async function collectSignals(videoId: string, opts: Options): Promise<Si
       }),
       signal
     ),
+    abortable(audioEvents(videoId, duration), signal),
   ]);
   if (signal?.aborted) throw new ClipError('Cancelled.', 499);
   if (comments.status === 'rejected' && loudness.status === 'rejected') throw comments.reason;
 
   const data = comments.status === 'fulfilled' ? comments.value : { mentions: [], chapters: [], commentCount: 0 };
+  // Caption tags are what a person heard; when there are none (auto captions, whisper, no
+  // captions at all) the sound itself says where the audience laughed or clapped.
+  const tagged = transcript ? reactionSignals(transcript.segments) : [];
+  const heard = events.status === 'fulfilled' ? events.value.filter((s) => s.time <= duration) : [];
+  const hasTags = tagged.some((s) => s.kind === 'laughter' || s.kind === 'applause');
   return {
     comments: commentSignals(data, duration),
-    reactions: transcript ? reactionSignals(transcript.segments) : [],
+    reactions: hasTags ? tagged : [...tagged.filter((s) => s.kind === 'music'), ...heard].sort((a, b) => a.time - b.time),
     loudness: loudness.status === 'fulfilled' ? loudness.value.filter((s) => s.time <= duration) : [],
     chapters: data.chapters,
     commentCount: data.commentCount,
@@ -228,6 +245,57 @@ function reactionSignals(segments: { start: number; end: number; text: string }[
     signals.push(...normalise(ofKind.map(({ time, label, count }) => ({ time: round(time), weight: Math.log2(1 + count), kind, label }))));
   }
   return signals.sort((a, b) => a.time - b.time);
+}
+
+// YAMNet over the whole soundtrack (0.48 s hop): laughter, applause and cheering as reaction
+// signals, one per burst, weighted by its strongest window.
+function audioEvents(videoId: string, duration: number): Promise<Signal[]> {
+  return diskCached('audioevents', videoId, Infinity, async () => {
+    if (!(await exists(EVENTS_PYTHON)) || !(await exists(YAMNET))) return [];
+    const file = await ensureAudio(videoId);
+    const output = await new Promise<string>((resolve, reject) => {
+      const decode = spawn(FFMPEG, ['-v', 'error', '-t', String(Math.min(duration, EVENTS_MAX_SECONDS)), '-i', file, '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const tag = spawn(EVENTS_PYTHON, [EVENTS_SCRIPT, YAMNET, YAMNET_CLASSES], { stdio: ['pipe', 'pipe', 'pipe'] });
+      decode.stdout.pipe(tag.stdin);
+      let out = '';
+      let err = '';
+      const timer = setTimeout(() => {
+        decode.kill('SIGKILL');
+        tag.kill('SIGKILL');
+      }, 20 * 60_000);
+      tag.stdout.on('data', (chunk) => (out += chunk));
+      tag.stderr.on('data', (chunk) => (err = (err + chunk).slice(-2000)));
+      tag.on('error', reject);
+      tag.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve(out);
+        else reject(new ClipError(`Audio tagging failed: ${err.trim().split('\n').at(-1) ?? code}`));
+      });
+    });
+    const { hop, scores } = JSON.parse(output) as { hop: number; scores: Record<string, number[]> };
+    const signals: Signal[] = [];
+    for (const [kind, groups] of [['laughter', ['laughter']], ['applause', ['applause', 'cheering']]] as const) {
+      const series = scores[groups[0]].map((_, i) => Math.max(...groups.map((g) => scores[g][i] ?? 0)));
+      let run: { time: number; peak: number; last: number } | null = null;
+      const close = () => run && signals.push({ time: round(run.time), weight: run.peak, kind, label: kind });
+      series.forEach((score, i) => {
+        const time = i * hop + 0.48;
+        if (score < EVENT_MIN) return;
+        if (run && time - run.last <= RUN_GAP) {
+          run.last = time;
+          run.peak = Math.max(run.peak, score);
+        } else {
+          close();
+          run = { time, peak: score, last: time };
+        }
+      });
+      close();
+    }
+    const byKind = (kind: Signal['kind']) => normalise(signals.filter((s) => s.kind === kind));
+    return [...byKind('laughter'), ...byKind('applause')].sort((a, b) => a.time - b.time);
+  });
 }
 
 function measureLoudness(videoId: string, duration: number, onProgress: (stage: 'audio' | 'loudness', fraction: number) => void): Promise<Signal[]> {
