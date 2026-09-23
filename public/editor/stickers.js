@@ -175,6 +175,8 @@ function mountStickers(panel, ctx, imageFor) {
     render(lane) {
       const { stickers, range } = state();
       const { lanes, count } = lanesOf(stickers);
+      // The row only takes timeline space once there is a sticker.
+      track.row.hidden = !stickers.length;
       track.row.style.height = `${10 + count * 26}px`;
       timeline.blocks(lane, stickers, {
         getStart: (s) => s.start,

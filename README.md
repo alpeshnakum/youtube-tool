@@ -202,6 +202,24 @@ it on a canvas:
   sends the transcript plus the heatmap peaks to the local model (`POST /api/moments/ai`) for 15–90s
   picks with a title and reason (~40–80s per request on CPU).
 
+## Studio tools
+
+Everything runs on this machine; the heavier models are optional installs from `setup.sh`.
+
+| Tool | What it does | How |
+|---|---|---|
+| Captions | YouTube captions or whisper, SRT/VTT download, translation (Ollama), speaker labels + colour by speaker, 20 presets incl. word grow/bounce/outline, your own saved presets | whisper.cpp, sherpa-onnx, ASS |
+| Cuts | Remove pauses, "um/uh", or words clicked in the transcript | silencedetect; trim + concat on export |
+| Text / Stickers / Overlays | Text layers and a 0–3 s hook, emoji and image stickers, progress bar, text/logo watermark, blurred or coloured background behind the person | ASS layers, ffmpeg overlay, MediaPipe selfie segmenter (page + LiteRT) |
+| Audio | Music with ducking under speech, voice clean-up, Piper voiceover and caption dubbing | anlmdn, speech curve, Piper, Demucs |
+| Moments | AI picks, best moments (comments, loudness, laughter/applause from the audio, SponsorBlock, live chat replay), batch export to ZIP | YAMNet, SponsorBlock API, yt-dlp |
+| Format | Aspect, zoom, auto reframe following the main face or whoever talks, split layout for two people, punch-in zooms | MediaPipe face detector + landmarker, zoompan |
+| Color | Presets, brightness/contrast/colour/warmth, `.cube` LUTs | SVG filter in the preview = colorchannelmixer/lutrgb/lut3d on export |
+| Publish | Export quality/frame rate/loudness (−14 LUFS), title-based file names, cover PNG and 1280×720 thumbnail, AI title/description/hashtags | ffmpeg, Ollama |
+
+Also: several projects per video (header **Projects**), keyboard shortcuts (`?`), cancel for every job,
+channel/playlist scan ranked by replay peaks (paste the link on the home page).
+
 ## Peak detection
 
 `findPeaks()` in `src/heatmap.ts`:

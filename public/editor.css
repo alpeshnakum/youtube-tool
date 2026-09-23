@@ -1374,3 +1374,7 @@
 .ed-follow select {
   text-align: right;
 }
+
+.tl-row[hidden] {
+  display: none;
+}

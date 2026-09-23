@@ -138,6 +138,7 @@ export function registerCuts() {
         render(lane) {
           const { cuts = [], range } = state();
           const items = cuts.map((c, i) => ({ ...c, id: String(i) }));
+          track.row.hidden = !cuts.length;
           timeline.blocks(lane, items, {
             getStart: (c) => c.start,
             getEnd: (c) => c.end,
