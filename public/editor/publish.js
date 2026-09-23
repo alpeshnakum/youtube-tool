@@ -80,6 +80,8 @@ async function renderCover({ state, preview, captions, videoId, videoTitle, time
     captions: { ...state.captions, segments: [] },
     texts: text,
     progress: { ...state.progress, enabled: false },
+    // Stickers showing at that moment stay on the cover.
+    stickers: (state.stickers ?? []).filter((s) => time - state.range.start >= s.start && time - state.range.start < s.end).map((s) => ({ ...s, start: 0, end: 1 })),
   };
   const body = { videoId, height: state.quality, start: time, end: time + 1, still: time, crop, output, filename: `${exportFilename(state, videoTitle).replace(/ \d+x\d+\.mp4$/, '')} ${thumbnail ? 'thumbnail' : 'cover'}` };
   const ass = captions?.assFor(cover);

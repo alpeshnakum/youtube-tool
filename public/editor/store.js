@@ -5,7 +5,7 @@ const TRANSIENT = ['selection', 'view', 'phoneUi', 'quality'];
 const LIMIT = 200;
 
 // Undo can bring back a state without the selected item; its inspector would show dead values.
-const SELECTABLE = { text: (s) => s.texts, caption: (s) => s.captions?.segments, audio: (s) => s.audio?.tracks };
+const SELECTABLE = { text: (s) => s.texts, caption: (s) => s.captions?.segments, audio: (s) => s.audio?.tracks, sticker: (s) => s.stickers };
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const durable = (s) => JSON.stringify(Object.entries(s).filter(([key]) => !TRANSIENT.includes(key)));

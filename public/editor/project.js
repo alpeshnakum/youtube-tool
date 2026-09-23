@@ -2,7 +2,7 @@ import { newId, same } from './util.js';
 
 const VERSION = 1;
 const SAVE_DELAY = 500;
-const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches'];
+const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches', 'stickers'];
 const PREFS = ['quality', 'view', 'phoneUi'];
 const KEYS = [...CONTENT, ...PREFS];
 
@@ -34,6 +34,7 @@ function sanitize(saved, defaults) {
   };
   state.texts = listOf(state.texts, validText);
   state.punches = listOf(state.punches, (p) => isObject(p) && finite(p, ['t', 'd', 's']));
+  state.stickers = listOf(state.stickers, (s) => isObject(s) && s.id != null && typeof s.image === 'string' && finite(s, ['start', 'end', 'x', 'y', 'size', 'ratio']));
   state.progress = { ...defaults.progress, ...(isObject(state.progress) && state.progress) };
   state.color = { ...defaults.color, ...(isObject(state.color) && state.color) };
   state.watermark = { ...defaults.watermark, ...(isObject(state.watermark) && state.watermark) };

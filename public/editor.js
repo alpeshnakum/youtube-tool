@@ -16,6 +16,7 @@ import { clamp } from './editor/util.js';
 import { mountShortcuts } from './editor/shortcuts.js';
 import { createBatch } from './editor/batch.js';
 import { DEFAULT_COLOR, registerColor } from './editor/color.js';
+import { registerStickers } from './editor/stickers.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -87,6 +88,7 @@ async function init() {
       progress: DEFAULT_PROGRESS,
       color: DEFAULT_COLOR,
       punches: [],
+      stickers: [],
       watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
@@ -174,6 +176,7 @@ async function init() {
   registerText();
   registerPublish();
   registerOverlays({ preview });
+  registerStickers({ preview });
   registerExportHook(registerColor({ preview }));
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });

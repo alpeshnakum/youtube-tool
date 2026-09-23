@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type SpeechPoint, assetPath, readAssetSync, speechCurve } from './audio';
@@ -67,14 +68,22 @@ interface Grade {
   lut?: string;
 }
 
-// An image drawn over the picture (under the captions), placed in output pixels by the page.
+// An image drawn over the picture (under the captions), placed in output pixels by the page:
+// an uploaded image id or "sticker:<code>" for a bundled emoji; start/end (clip time) limit it.
 interface Logo {
   image: string;
   x: number;
   y: number;
   width: number;
   opacity: number;
+  start?: number;
+  end?: number;
 }
+
+const STICKERS_DIR = path.resolve(process.cwd(), 'public/stickers');
+const stickerFile = (image: string) => /^sticker:[0-9a-f]{2,6}$/.test(image) ? path.join(STICKERS_DIR, `${image.slice(8)}.png`) : null;
+const overlayFile = (image: string) => stickerFile(image) ?? imagePath(image);
+const overlayExists = (image: unknown) => typeof image === 'string' && (stickerFile(image) ? existsSync(stickerFile(image)!) : imageExists(image));
 
 // A punch-in: the picture zooms by `s` around the crop centre from t for d seconds (clip time).
 interface Punch {
@@ -184,9 +193,18 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   if (
     logos !== undefined &&
     (!Array.isArray(logos) ||
-      logos.length > 20 ||
+      logos.length > 60 ||
       !logos.every(
-        (l) => imageExists(l?.image) && [l.x, l.y].every(finite) && Number.isInteger(l.width) && l.width >= 2 && l.width <= 3840 && finite(l.opacity) && l.opacity >= 0 && l.opacity <= 1
+        (l) =>
+          overlayExists(l?.image) &&
+          [l.x, l.y].every(finite) &&
+          Number.isInteger(l.width) &&
+          l.width >= 2 &&
+          l.width <= 3840 &&
+          finite(l.opacity) &&
+          l.opacity >= 0 &&
+          l.opacity <= 1 &&
+          (l.start === undefined || (finite(l.start) && finite(l.end) && l.end > l.start))
       ))
   ) {
     throw new ClipError('Invalid logo.', 400);
@@ -429,7 +447,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     const inputs = [
       ...(still ? ['-ss', String(req.still), '-i', source] : ['-ss', String(req.start), '-to', String(req.end), '-i', source]),
       ...tracks.flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
-      ...logos.flatMap((l) => ['-i', imagePath(l.image)]),
+      ...logos.flatMap((l) => ['-i', overlayFile(l.image)]),
     ];
     // Logos go over the graded picture and under the captions; each image input is one frame
     // that overlay keeps showing to the end.
@@ -437,7 +455,8 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     const video = [`[0:v]${filters.join(',')}[p0]`];
     logos.forEach((l, i) => {
       video.push(`[${firstLogo + i}:v]scale=${l.width}:-2,format=rgba,colorchannelmixer=aa=${l.opacity.toFixed(3)}[l${i}]`);
-      video.push(`[p${i}][l${i}]overlay=x=${Math.round(l.x)}:y=${Math.round(l.y)}:eval=init[p${i + 1}]`);
+      const when = l.start === undefined || still ? '' : `:enable='between(t,${l.start.toFixed(3)},${l.end!.toFixed(3)})'`;
+      video.push(`[p${i}][l${i}]overlay=x=${Math.round(l.x)}:y=${Math.round(l.y)}:eval=init${when}[p${i + 1}]`);
     });
     video.push(`[p${logos.length}]${subtitles || 'null'}[v]`);
 
