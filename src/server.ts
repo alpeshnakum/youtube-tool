@@ -13,6 +13,7 @@ import { router as momentRoutes } from './momentRoutes';
 import { router as editorRoutes } from './editorRoutes';
 import { fetchSuggestions, searchVideos } from './search';
 import { getPreview } from './preview';
+import { scanCollection, validateScan } from './scan';
 
 const app = express();
 const PREVIEW_MAX_SECONDS = 600;
@@ -156,6 +157,18 @@ app.get('/api/source', (req, res) => {
     return { file, filename: `${videoId}_${height}p.mp4` };
   });
   res.status(202).json(publicJob(job));
+});
+
+// Ranks a channel's or playlist's videos by how sharply viewers replay one part: no downloads,
+// only the heatmap of each video.
+app.post('/api/scan', (req, res) => {
+  try {
+    const { url, limit } = validateScan(req.body ?? {});
+    res.status(202).json(publicJob(startJob((control) => scanCollection(url, limit, control))));
+  } catch (error) {
+    const status = error instanceof ClipError ? error.status : 400;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Invalid scan.' });
+  }
 });
 
 app.use(captionRoutes);

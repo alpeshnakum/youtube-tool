@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 2 item 12 (channel/playlist scan)
+**Next up:** Tier 2 item 13 (batch export ZIP)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -293,7 +293,7 @@ cannot be made to work is listed with the reason instead of committed.
 
 ### Tier 2
 - ✅ 11. Music ducking: `GET /api/speech?v&start&end` turns the original audio's waveform into speech points (0.1 s steps, threshold 35 % of the clip's 95th-percentile level, 0.3 s hold between words, instant attack, 0.5 s release; only the corners are sent). Each audio track has `duckDb` (Off / −6 / −12 / −18 / −24, new tracks −12); the export applies `volume='<piecewise tree>':eval=frame` after `adelay`, the preview multiplies the same curve into its WebAudio gain ramps, so both duck alike; nothing ducks when the original is muted. Verified headless: new track −12, 1 kHz tone under a talk → narrow-band level −14.4 dB in pauses vs −25.9 dB under speech (11.5 dB)
-- ⬜ 12. Channel/playlist scan
+- ✅ 12. Paste a channel (`@handle`, `/channel/`, `/c/`, `/user/`, optional `/videos|streams|shorts`) or playlist link on the home page → `POST /api/scan {url, limit}` job (`src/scan.ts`): yt-dlp `--flat-playlist` (latest 30, max 100) then every video's heatmap (4 at a time, disk-cached) → ranked by replay spike (top − median intensity, ignoring the first 3 markers where every video is replayed) with the top peaks; cards say "Replay spike 91% at 12:51" and open the analysis. A watch link that carries a playlist still analyzes the video. Verified: @veritasium 10 videos 4 s, a playlist 5 s; headless: 30 cards sorted by spike, card opens the analysis, watch+list URL analyzes, no errors
 - ⬜ 13. Batch export ZIP
 - ⬜ 14. Colour filters / LUTs
 - ⬜ 15. Watermark / logo

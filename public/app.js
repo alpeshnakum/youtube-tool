@@ -873,6 +873,7 @@ function render() {
 const suggestBox = el('suggestions');
 const resultsSection = el('results');
 const resultsSub = el('results-sub');
+const resultsTitle = resultsSection.querySelector('.card__title');
 const resultsGrid = el('results-grid');
 const searchSkeleton = el('search-skeleton');
 
@@ -880,6 +881,15 @@ let suggestions = [];
 let activeSuggestion = -1;
 let suggestTimer = null;
 let suggestAbort = null;
+
+// Channel pages and playlists are ranked by their videos' replay peaks instead of analyzed.
+function isCollection(text) {
+  const value = text.trim();
+  return (
+    /youtube\.com\/(@[^/?#]+|channel\/|c\/|user\/)/i.test(value) ||
+    (/youtube\.com\/(playlist|watch)\?/i.test(value) && /[?&]list=/.test(value) && !/[?&]v=/.test(value))
+  );
+}
 
 function looksLikeVideo(text) {
   const value = text.trim();
@@ -975,8 +985,9 @@ function requestSuggestions(query) {
   }, 180);
 }
 
-function renderResults(query, list) {
-  resultsSub.textContent = `${list.length} video${list.length === 1 ? '' : 's'} for "${query}"`;
+function renderResults(subtitle, list, title = 'Search results') {
+  resultsTitle.textContent = title;
+  resultsSub.textContent = subtitle;
   resultsGrid.innerHTML = '';
 
   for (const item of list) {
@@ -984,7 +995,10 @@ function renderResults(query, list) {
     card.type = 'button';
     card.className = 'vcard';
 
-    const meta = [item.channel, item.viewCount ? `${formatViews(item.viewCount)} views` : '']
+    // Scanned videos say how sharply one part is replayed and where.
+    const peak = item.peaks?.[0];
+    const replay = item.hasHeatmap === undefined ? '' : item.hasHeatmap ? `Replay spike ${Math.round(item.spike * 100)}%${peak ? ` at ${formatTime(peak.startSeconds)}` : ''}` : 'No replay data yet';
+    const meta = [replay, item.channel, item.viewCount ? `${formatViews(item.viewCount)} views` : '']
       .filter(Boolean)
       .join(' · ');
 
@@ -1022,12 +1036,51 @@ async function runSearch(query) {
       errorEl.hidden = false;
       return;
     }
-    renderResults(query, payload.results);
+    renderResults(`${payload.results.length} video${payload.results.length === 1 ? '' : 's'} for "${query}"`, payload.results);
   } catch (error) {
     errorText.textContent = error.message;
     errorEl.hidden = false;
   } finally {
     searchSkeleton.hidden = true;
+    submitBtn.disabled = false;
+    submitBtn.classList.remove('is-loading');
+  }
+}
+
+async function runScan(url) {
+  hideSuggestions();
+  submitBtn.disabled = true;
+  submitBtn.classList.add('is-loading');
+  searchSkeleton.hidden = false;
+  const skeletonTitle = searchSkeleton.querySelector('.card__title');
+  const skeletonSub = searchSkeleton.querySelector('.card__sub');
+  skeletonTitle.textContent = 'Scanning…';
+  resultsSection.hidden = true;
+  result.hidden = true;
+  errorEl.hidden = true;
+
+  try {
+    const job = await runJob(
+      '/api/scan',
+      ({ stage, progress }) => (skeletonSub.textContent = `${stage} ${Math.round(progress * 100)}%`),
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, limit: 30 }) }
+    );
+    const response = await fetch(`/api/jobs/${job.id}/file`);
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || 'Scan failed.');
+    const withData = payload.videos.filter((v) => v.hasHeatmap).length;
+    renderResults(
+      `${payload.videos.length} latest videos, sharpest replay peak first${withData < payload.videos.length ? ` · ${payload.videos.length - withData} without replay data yet` : ''}`,
+      payload.videos,
+      payload.title || 'Channel scan'
+    );
+  } catch (error) {
+    errorText.textContent = error.message;
+    errorEl.hidden = false;
+  } finally {
+    searchSkeleton.hidden = true;
+    skeletonTitle.textContent = 'Searching…';
+    skeletonSub.textContent = 'Asking YouTube';
     submitBtn.disabled = false;
     submitBtn.classList.remove('is-loading');
   }
@@ -1103,7 +1156,8 @@ form.addEventListener('submit', (event) => {
     return;
   }
   hideSuggestions();
-  if (looksLikeVideo(value)) analyze(value);
+  if (isCollection(value)) runScan(value);
+  else if (looksLikeVideo(value)) analyze(value);
   else runSearch(value);
 });
 
