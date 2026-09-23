@@ -144,7 +144,7 @@ function draw() {
     ctx.fillStyle = '#fff';
     ctx.fill();
     ctx.fillStyle = '#131317';
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '600 11px "JetBrains Mono Variable", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(i + 1), x, Math.max(11, y - 12));

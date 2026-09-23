@@ -19,6 +19,8 @@ const PREVIEW_MAX_SECONDS = 600;
 
 app.use(express.static(path.resolve(process.cwd(), 'public')));
 app.use(express.json({ limit: '5mb' }));
+app.use('/vendor/fonts/inter', express.static(path.resolve(process.cwd(), 'node_modules/@fontsource-variable/inter')));
+app.use('/vendor/fonts/jetbrains-mono', express.static(path.resolve(process.cwd(), 'node_modules/@fontsource-variable/jetbrains-mono')));
 app.use('/vendor/mediapipe', express.static(path.resolve(process.cwd(), 'node_modules/@mediapipe/tasks-vision')));
 
 app.get('/api/heatmap', async (req, res) => {

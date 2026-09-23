@@ -45,7 +45,7 @@ body {
     radial-gradient(1100px 520px at 50% -160px, var(--bg-glow), transparent 70%),
     var(--bg);
   color: var(--text);
-  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
@@ -64,7 +64,7 @@ p {
 }
 
 .mono {
-  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -681,12 +681,12 @@ svg {
 }
 
 .tooltip__time {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
   color: var(--text);
 }
 
 .tooltip__score {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
   font-weight: 600;
 }
 
@@ -752,7 +752,7 @@ svg {
 }
 
 .peak__range {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 0.88rem;
 }
@@ -780,7 +780,7 @@ svg {
 }
 
 .peak__score {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 0.9rem;
   font-weight: 600;
@@ -1549,7 +1549,7 @@ svg {
   border-radius: 5px;
   background: rgba(0, 0, 0, 0.82);
   color: #fff;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
 }

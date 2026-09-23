@@ -325,7 +325,7 @@ export function createTimeline({ root, store, video, player, duration, heatmap, 
     c.clearRect(0, 0, w, h);
     const step = STEPS.find((s) => s * pps >= 72) ?? 3600;
     const minor = step / (step * pps >= 140 ? 10 : 5);
-    c.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+    c.font = '500 10px "JetBrains Mono Variable", ui-monospace, monospace';
     c.textBaseline = 'top';
     c.fillStyle = 'rgba(255,255,255,0.22)';
     for (let t = Math.floor(vp.start / minor) * minor; t <= vp.end; t += minor) {

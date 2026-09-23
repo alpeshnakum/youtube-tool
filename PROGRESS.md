@@ -269,11 +269,11 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** bug 2
+**Next up:** bug 3
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
-- ⬜ 2. Editor loads fonts from Google Fonts
+- ✅ 2. Google Fonts removed from `index.html`/`editor.html`: Inter and JetBrains Mono (OFL variable fonts, `@fontsource-variable/*`) served from `/vendor/fonts/…`. Verified headless: both pages request only localhost + YouTube hosts (+ the documented nip.io check), fonts load, no failed requests
 - ⬜ 3. Jobs cannot be cancelled; child processes keep running
 - ⬜ 4. Export allowed while auto reframe runs
 - ⬜ 5. Heatmap/comment/loudness caches lost on restart
