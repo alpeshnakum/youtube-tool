@@ -1,6 +1,6 @@
 import { readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { makeTempDir } from './shared';
+import { diskCached, makeTempDir } from './shared';
 import { ClipError, runYtDlp } from './ytdlp';
 
 export interface Word {
@@ -86,7 +86,14 @@ export function parseJson3(data: Json3): Segment[] {
   return segments;
 }
 
-export async function youtubeCaptions(videoId: string): Promise<Transcript> {
+// Two yt-dlp runs per lookup; captions on a published video rarely change.
+const CAPTIONS_MAX_AGE_MS = 24 * 60 * 60_000;
+
+export function youtubeCaptions(videoId: string): Promise<Transcript> {
+  return diskCached('captions', videoId, CAPTIONS_MAX_AGE_MS, () => fetchCaptions(videoId));
+}
+
+async function fetchCaptions(videoId: string): Promise<Transcript> {
   const tempDir = await makeTempDir('subs');
   try {
     const out = path.join(tempDir, 'video');

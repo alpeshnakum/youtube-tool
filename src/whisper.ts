@@ -6,7 +6,7 @@ import type { Segment, Transcript, Word } from './captions';
 import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureAudio } from './media';
-import { createLimiter, exists, isVideoId, makeTempDir } from './shared';
+import { createLimiter, diskCached, exists, isVideoId, makeTempDir } from './shared';
 import { ClipError, cancelled, killGroup } from './ytdlp';
 
 const TOOLS_DIR = path.resolve(process.cwd(), '.tools');
@@ -125,7 +125,17 @@ export function transcribe(req: TranscribeRequest, control: JobControl): Promise
   return limit(() => transcribeNow(req, control), control.signal);
 }
 
+// A transcript of the same stretch never changes, and whisper costs about half real time.
 async function transcribeNow(req: TranscribeRequest, control: JobControl): Promise<JobResult> {
+  const key = [req.videoId, req.start, req.end, req.language, req.separateVocals ? 'vocals' : 'mix'].join('_');
+  const transcript = await diskCached('transcripts', key, Infinity, () => runWhisper(req, control));
+  const tempDir = await makeTempDir('transcribe');
+  const file = path.join(tempDir, 'captions.json');
+  await writeFile(file, JSON.stringify(transcript));
+  return { file, filename: `${req.videoId}_captions.json`, tempDir };
+}
+
+async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<Transcript> {
   const models = await listModels();
   const model = models.includes(PREFERRED_MODEL) ? PREFERRED_MODEL : models[0];
   if (!(await exists(WHISPER_BIN)) || !model) {
@@ -184,15 +194,11 @@ async function transcribeNow(req: TranscribeRequest, control: JobControl): Promi
       }))
       .filter((w) => w.text && !/^[[(].*[\])]$/.test(w.text));
 
-    const transcript: Transcript = {
+    return {
       language: data.result?.language ?? (req.language === 'auto' ? 'und' : req.language),
       segments: groupWords(words),
     };
-    const file = path.join(tempDir, 'captions.json');
-    await writeFile(file, JSON.stringify(transcript));
-    return { file, filename: `${req.videoId}_captions.json`, tempDir };
-  } catch (error) {
+  } finally {
     await rm(tempDir, { recursive: true, force: true });
-    throw error;
   }
 }

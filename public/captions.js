@@ -1,4 +1,5 @@
 import { isAbort, runJob } from './jobs.js';
+import { downloadText, subtitleFile } from './editor/subtitles.js';
 import { clock } from './editor/timeline.js';
 import { registerInspector } from './editor/shell.js';
 import { mountCaptionsTrack } from './editor/captionsTrack.js';
@@ -377,6 +378,8 @@ export function mountCaptions(panel, ctx) {
   const count = el('span', { className: 'cap-count' });
   const addBtn = el('button', { type: 'button', className: 'cap-link', textContent: '+ Add', title: 'Add a caption at the playhead' });
   const styleBtn = el('button', { type: 'button', className: 'cap-link', textContent: 'Style', title: 'Open caption presets' });
+  const srtBtn = el('button', { type: 'button', className: 'cap-link', textContent: 'SRT', title: 'Download the clip’s captions as SRT' });
+  const vttBtn = el('button', { type: 'button', className: 'cap-link', textContent: 'VTT', title: 'Download the clip’s captions as WebVTT' });
   const list = el('ol', { className: 'cap-lines' });
   const empty = el('p', { className: 'cap-hint cap-empty', textContent: 'No captions yet. Load them from YouTube or transcribe the clip.' });
   const deleteAllBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Delete all' });
@@ -392,7 +395,7 @@ export function mountCaptions(panel, ctx) {
       setupHint,
       status,
     ]),
-    el('div', { className: 'cap-head' }, [count, addBtn, styleBtn]),
+    el('div', { className: 'cap-head' }, [count, addBtn, styleBtn, srtBtn, vttBtn]),
     empty,
     list,
     el('div', { className: 'cap-foot' }, [deleteAllBtn, regenerateBtn])
@@ -437,6 +440,7 @@ export function mountCaptions(panel, ctx) {
     empty.hidden = total > 0;
     deleteAllBtn.disabled = !total;
     styleBtn.disabled = !shown.length;
+    srtBtn.disabled = vttBtn.disabled = !shown.length;
 
     const seen = new Set();
     shown.forEach((segment, i) => {
@@ -530,6 +534,14 @@ export function mountCaptions(panel, ctx) {
     const id = selectedId() ?? activeId ?? captions.segments.find((s) => inClip(s, range))?.id;
     if (id) select(id);
   });
+
+  for (const [button, format, type] of [[srtBtn, 'srt', 'application/x-subrip'], [vttBtn, 'vtt', 'text/vtt']]) {
+    button.addEventListener('click', () => {
+      const { captions, range } = store.get();
+      const name = `${videoId}_${Math.floor(range.start)}-${Math.ceil(range.end)}s.${format}`;
+      downloadText(subtitleFile(captions.segments, range, format), name, type);
+    });
+  }
 
   deleteAllBtn.addEventListener('click', () => {
     const n = caps().segments.length;

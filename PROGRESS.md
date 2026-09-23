@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 1 item 2 (SRT/VTT + transcripts on disk)
+**Next up:** Tier 1 item 3 (auto title/description/hashtags)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -281,7 +281,7 @@ cannot be made to work is listed with the reason instead of committed.
 
 ### Tier 1
 - ✅ 1. Export normalises to −14 LUFS / −1.5 dBTP with two-pass `loudnorm` (pass 1 measures the finished mix audio-only, pass 2 applies one linear gain, then `aresample=48000`); `normalize:false` in the request skips it; silence (muted, no music) is left alone. Every export now goes through `-filter_complex_script`. Verified: talk 20 s −26.5 → −14.4 LUFS (peak −1.4), original −12 dB + tone track −10 dB with fades → −14.0 LUFS (peak −1.8), muted → −70 (no error), 48 kHz stereo AAC
-- ⬜ 2. SRT/VTT download + transcripts kept on disk
+- ✅ 2. **SRT** / **VTT** buttons in the captions panel header download the clip's captions (times relative to the clip start, cut to the clip; `public/editor/subtitles.js`). Whisper transcripts are kept in `data/cache/transcripts/` (key: video, range, language, vocals) and YouTube captions in `data/cache/captions/` (24 h). Verified headless: 8 cues in a 30 s clip, 0–30 s, SRT comma / VTT dot millis, header fits; same 20 s transcription 13.9 s → 0.10 s, and 0.06 s after a server restart
 - ⬜ 3. Auto title/description/hashtags
 - ⬜ 4. Keep whisper reaction tags
 - ⬜ 5. SponsorBlock
