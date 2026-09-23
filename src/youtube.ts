@@ -1,3 +1,5 @@
+import { diskCached } from './shared';
+
 const INNERTUBE_BASE = 'https://www.youtube.com/youtubei/v1';
 const CLIENT_VERSION = '2.20260918.00.00';
 const USER_AGENT =
@@ -118,7 +120,14 @@ function parseHeatmapMarkers(next: any): HeatmapPoint[] {
   return [];
 }
 
-export async function fetchHeatmap(videoId: string): Promise<HeatmapResult> {
+// Replay data and view counts drift slowly; every page, finder run and audio import asks again.
+const HEATMAP_MAX_AGE_MS = 6 * 60 * 60_000;
+
+export function fetchHeatmap(videoId: string): Promise<HeatmapResult> {
+  return diskCached('heatmap', videoId, HEATMAP_MAX_AGE_MS, () => fetchHeatmapNow(videoId));
+}
+
+async function fetchHeatmapNow(videoId: string): Promise<HeatmapResult> {
   const [player, next] = await Promise.all([innertube('player', videoId), innertube('next', videoId)]);
 
   const details = player?.videoDetails;

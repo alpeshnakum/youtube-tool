@@ -2,7 +2,7 @@ import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { runFfmpeg } from './ffmpeg';
 import { ensureAudio } from './media';
-import { isVideoId, makeTempDir } from './shared';
+import { diskCached, isVideoId, makeTempDir } from './shared';
 import { ClipError, runYtDlp } from './ytdlp';
 
 export interface Signal {
@@ -43,16 +43,14 @@ interface CommentData {
 const MAX_COMMENTS = 500;
 const COMMENTS_TIMEOUT_MS = 3 * 60_000;
 const LOUDNESS_TIMEOUT_MS = 10 * 60_000;
-const CACHE_SIZE = 50;
+// Comments keep coming in; the audio (and so its loudness) never changes.
+const COMMENTS_MAX_AGE_MS = 24 * 60 * 60_000;
 const MEDIAN_WINDOW = 30;
 const MIN_Z = 1.5;
 const MIN_RISE_LU = 3;
 const MIN_SPACING = 5;
 const MAX_PEAKS = 100;
 const RUN_GAP = 5;
-
-const commentCache = new Map<string, Promise<CommentData>>();
-const loudnessCache = new Map<string, Promise<Signal[]>>();
 
 const LABELS: [string, RegExp][] = [
   ['funny', /😂|🤣|💀|😆|\blo+l\b|\blmf?ao+\b|\bha(ha)+\b|\bfunn(y|iest)\b|\bhilarious\b|\bdied\b|\bdying\b/i],
@@ -115,18 +113,8 @@ function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-function cached<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const job = make();
-  job.catch(() => cache.delete(key));
-  cache.set(key, job);
-  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
-  return job;
-}
-
 function fetchComments(videoId: string): Promise<CommentData> {
-  return cached(commentCache, videoId, async () => {
+  return diskCached('comments', videoId, COMMENTS_MAX_AGE_MS, async () => {
     const dir = await makeTempDir('signals');
     try {
       // With --write-comments yt-dlp overwrites comment_count with the number it fetched; the real
@@ -243,7 +231,7 @@ function reactionSignals(segments: { start: number; end: number; text: string }[
 }
 
 function measureLoudness(videoId: string, duration: number, onProgress: (stage: 'audio' | 'loudness', fraction: number) => void): Promise<Signal[]> {
-  return cached(loudnessCache, videoId, async () => {
+  return diskCached('loudness', videoId, Infinity, async () => {
     const file = await ensureAudio(videoId, (f) => onProgress('audio', f));
     onProgress('audio', 1);
     const power: number[] = [];

@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ClipError, cancelled } from './ytdlp';
 
@@ -24,6 +24,31 @@ export async function resetTempRoot(): Promise<void> {
 export async function makeTempDir(prefix: string): Promise<string> {
   await mkdir(TEMP_ROOT, { recursive: true });
   return mkdtemp(path.join(TEMP_ROOT, `${prefix}-`));
+}
+
+// Small JSON results worth keeping across restarts (YouTube lookups, audio analysis). Callers
+// asking while one is being made share it; failures are not stored.
+const CACHE_ROOT = path.resolve(process.cwd(), 'data/cache');
+const making = new Map<string, Promise<unknown>>();
+
+export function diskCached<T>(kind: string, key: string, maxAgeMs: number, make: () => Promise<T>): Promise<T> {
+  const file = path.join(CACHE_ROOT, kind, `${key}.json`);
+  const pending = making.get(file);
+  if (pending) return pending as Promise<T>;
+  const job = (async () => {
+    const info = await stat(file).catch(() => null);
+    if (info && Date.now() - info.mtimeMs < maxAgeMs) {
+      const hit = await readFile(file, 'utf8').then((text) => JSON.parse(text) as T, () => null);
+      if (hit !== null) return hit;
+    }
+    const value = await make();
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(`${file}.tmp`, JSON.stringify(value));
+    await rename(`${file}.tmp`, file);
+    return value;
+  })().finally(() => making.delete(file));
+  making.set(file, job);
+  return job;
 }
 
 // Caps how many heavy jobs of one kind run at once; extra requests wait, and past `queue` they are
