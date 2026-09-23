@@ -176,12 +176,12 @@ const filterPath = (file: string) => file.replace(/\\/g, '/').replace(/:/g, '\\:
 
 export function renderExport(req: ExportRequest, control: JobControl): Promise<JobResult> {
   control.stage('Waiting for the previous export');
-  return limit(() => render(req, control));
+  return limit(() => render(req, control), control.signal);
 }
 
 async function render(req: ExportRequest, control: JobControl): Promise<JobResult> {
   control.stage('Downloading video');
-  const source = await ensureSource(req.videoId, req.height, control.progress);
+  const source = await ensureSource(req.videoId, req.height, control.progress, control.signal);
 
   const tempDir = await makeTempDir('export');
   const { crop, output } = req;
@@ -229,7 +229,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
         '-movflags', '+faststart',
         file,
       ],
-      { durationSeconds: length, onProgress: control.progress }
+      { durationSeconds: length, onProgress: control.progress, signal: control.signal }
     );
     return { file, filename, tempDir };
   } catch (error) {

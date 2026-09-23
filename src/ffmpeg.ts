@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { ClipError } from './ytdlp';
+import { ClipError, cancelled } from './ytdlp';
 
 export const FFMPEG = process.env.FFMPEG_BIN ?? 'ffmpeg';
 
@@ -9,15 +9,19 @@ interface RunOptions {
   onProgress?: (fraction: number) => void;
   onStderr?: (text: string) => void;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
-export function runFfmpeg(args: string[], { durationSeconds, onProgress, onStderr, timeoutMs = 3 * 60 * 60_000 }: RunOptions = {}): Promise<void> {
+export function runFfmpeg(args: string[], { durationSeconds, onProgress, onStderr, timeoutMs = 3 * 60 * 60_000, signal }: RunOptions = {}): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cancelled());
     const child = spawn(FFMPEG, ['-hide_banner', '-nostats', '-progress', 'pipe:1', '-y', ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    const abort = () => child.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
 
     child.stdout.on('data', (chunk) => {
       if (!onProgress || !durationSeconds) return;
@@ -32,12 +36,15 @@ export function runFfmpeg(args: string[], { durationSeconds, onProgress, onStder
 
     child.on('error', (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       reject(new ClipError(error.code === 'ENOENT' ? 'ffmpeg was not found. Install it or set FFMPEG_BIN.' : error.message, 503));
     });
 
-    child.on('close', (code, signal) => {
+    child.on('close', (code, killed) => {
       clearTimeout(timer);
-      if (signal === 'SIGKILL') reject(new ClipError('ffmpeg timed out.', 504));
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) reject(cancelled());
+      else if (killed === 'SIGKILL') reject(new ClipError('ffmpeg timed out.', 504));
       else if (code !== 0) reject(new ClipError(lastError(stderr)));
       else resolve();
     });

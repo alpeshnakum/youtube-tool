@@ -3,7 +3,7 @@ import express from 'express';
 import { extractVideoId, fetchHeatmap } from './youtube';
 import { findPeaks } from './heatmap';
 import { downloadClip } from './clip';
-import { discardJob, getJob, publicJob, startJob } from './jobs';
+import { cancelJob, discardJob, getJob, publicJob, startJob } from './jobs';
 import { ensureSource, serveMedia } from './media';
 import { HEIGHTS, isVideoId, resetTempRoot } from './shared';
 import { ClipError } from './ytdlp';
@@ -116,6 +116,16 @@ app.get('/api/jobs/:id', (req, res) => {
   res.json(publicJob(job));
 });
 
+app.delete('/api/jobs/:id', (req, res) => {
+  const job = getJob(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'That job has expired.' });
+    return;
+  }
+  cancelJob(job.id);
+  res.json(publicJob(job));
+});
+
 app.get('/api/jobs/:id/file', (req, res) => {
   const job = getJob(req.params.id);
   if (!job?.result) {
@@ -142,7 +152,7 @@ app.get('/api/source', (req, res) => {
   }
   const job = startJob(async (control) => {
     control.stage('Downloading video');
-    const file = await ensureSource(videoId, height, control.progress);
+    const file = await ensureSource(videoId, height, control.progress, control.signal);
     return { file, filename: `${videoId}_${height}p.mp4` };
   });
   res.status(202).json(publicJob(job));

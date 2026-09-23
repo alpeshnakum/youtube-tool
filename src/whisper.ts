@@ -7,7 +7,7 @@ import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureAudio } from './media';
 import { createLimiter, exists, isVideoId, makeTempDir } from './shared';
-import { ClipError, killGroup } from './ytdlp';
+import { ClipError, cancelled, killGroup } from './ytdlp';
 
 const TOOLS_DIR = path.resolve(process.cwd(), '.tools');
 const WHISPER_BIN = path.join(TOOLS_DIR, 'whisper.cpp/build/bin/whisper-cli');
@@ -52,8 +52,9 @@ export function validateTranscribe(body: Partial<TranscribeRequest>): Transcribe
   return { videoId, start, end, language, separateVocals: separateVocals === true };
 }
 
-function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: string) => void): Promise<void> {
+function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: string) => void, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(cancelled());
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     let tail = '';
     let timedOut = false;
@@ -61,6 +62,8 @@ function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: st
       timedOut = true;
       killGroup(child.pid);
     }, timeoutMs);
+    const abort = () => killGroup(child.pid);
+    signal.addEventListener('abort', abort, { once: true });
     child.stderr.on('data', (chunk) => {
       const text = String(chunk);
       tail = (tail + text).slice(-2000);
@@ -68,11 +71,14 @@ function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: st
     });
     child.on('error', (error) => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
       reject(new ClipError(`${path.basename(bin)}: ${error.message}`, 503));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (timedOut) reject(new ClipError(`${path.basename(bin)} timed out.`, 504));
+      signal.removeEventListener('abort', abort);
+      if (signal.aborted) reject(cancelled());
+      else if (timedOut) reject(new ClipError(`${path.basename(bin)} timed out.`, 504));
       else if (code === 0) resolve();
       else reject(new ClipError(`${path.basename(bin)} failed: ${tail.trim().split('\n').at(-1) ?? code}`));
     });
@@ -116,7 +122,7 @@ interface WhisperJson {
 
 export function transcribe(req: TranscribeRequest, control: JobControl): Promise<JobResult> {
   control.stage('Waiting for the previous transcription');
-  return limit(() => transcribeNow(req, control));
+  return limit(() => transcribeNow(req, control), control.signal);
 }
 
 async function transcribeNow(req: TranscribeRequest, control: JobControl): Promise<JobResult> {
@@ -128,7 +134,8 @@ async function transcribeNow(req: TranscribeRequest, control: JobControl): Promi
   const separate = req.separateVocals && (await exists(DEMUCS_BIN));
 
   control.stage('Downloading audio');
-  const audio = await ensureAudio(req.videoId, control.progress);
+  const { signal } = control;
+  const audio = await ensureAudio(req.videoId, control.progress, signal);
 
   const tempDir = await makeTempDir('transcribe');
   try {
@@ -142,17 +149,17 @@ async function transcribeNow(req: TranscribeRequest, control: JobControl): Promi
     if (separate) {
       control.stage('Isolating vocals');
       const mix = path.join(tempDir, 'mix.wav');
-      await runFfmpeg([...inputArgs, '-i', audio, '-ac', '2', '-ar', '44100', mix]);
+      await runFfmpeg([...inputArgs, '-i', audio, '-ac', '2', '-ar', '44100', mix], { signal });
       const outDir = path.join(tempDir, 'separated');
       await run(DEMUCS_BIN, ['-n', 'htdemucs', '--two-stems', 'vocals', '-d', 'cpu', '-o', outDir, mix], timeoutMs, (text) => {
         const fraction = lastPercent(text, /(\d+)%\|/g);
         if (fraction !== null) control.progress(fraction);
-      });
+      }, signal);
       input = path.join(outDir, 'htdemucs', 'mix', 'vocals.wav');
       inputArgs = [];
     }
 
-    await runFfmpeg([...inputArgs, '-i', input, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav]);
+    await runFfmpeg([...inputArgs, '-i', input, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav], { signal });
 
     control.stage('Transcribing');
     const outBase = path.join(tempDir, 'transcript');
@@ -164,7 +171,8 @@ async function transcribeNow(req: TranscribeRequest, control: JobControl): Promi
       (text) => {
         const fraction = lastPercent(text, /progress =\s*(\d+)%/g);
         if (fraction !== null) control.progress(fraction);
-      }
+      },
+      signal
     );
 
     const data: WhisperJson = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));

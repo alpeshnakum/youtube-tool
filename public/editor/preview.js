@@ -68,11 +68,11 @@ export function createPreview({ store, video, root }) {
     for (const fn of readyHooks) fn(ready);
   };
 
-  function notify(text) {
+  function notify(text, ms = 4500) {
     clearTimeout(toastTimer);
     toast.textContent = text;
     toast.hidden = !text;
-    if (text) toastTimer = setTimeout(() => (toast.hidden = true), 4500);
+    if (text) toastTimer = setTimeout(() => (toast.hidden = true), ms);
   }
 
   // Patch that drops auto-reframe keyframes; include it in the same set() as the change that

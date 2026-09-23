@@ -1,6 +1,6 @@
 import { PAD_BOTTOM, PAD_TOP, curve, drawMiniHeat, gradient, heatPoints, ramp } from './heat.js';
 import { formatTime, parseTime } from './time.js';
-import { runJob, saveJobFile } from './jobs.js';
+import { isAbort, runJob, saveJobFile } from './jobs.js';
 import { CATEGORIES, mountFinder, sourceNote } from './moments.js';
 
 const el = (id) => document.getElementById(id);
@@ -725,13 +725,21 @@ window.addEventListener('resize', () => {
   if (!modal.hidden) drawTrimHeat();
 });
 
+const downloads = new WeakMap();
+
 async function downloadClip(peak, button, format) {
-  if (button.classList.contains('is-busy')) return;
+  // A second click on a download in progress cancels it.
+  if (downloads.has(button)) {
+    downloads.get(button).abort();
+    return;
+  }
 
   const labelEl = button.querySelector('span');
   const original = labelEl.textContent;
+  const abort = new AbortController();
+  downloads.set(button, abort);
   button.classList.add('is-busy');
-  button.disabled = true;
+  button.title = 'Click again to cancel';
   labelEl.textContent = 'Preparing';
 
   const params = new URLSearchParams({ v: data.videoId, format, height: trimQuality.value });
@@ -742,9 +750,13 @@ async function downloadClip(peak, button, format) {
   }
 
   try {
-    const job = await runJob(`/api/clip?${params}`, (state) => {
-      labelEl.textContent = `${state.stage} ${Math.round(state.progress * 100)}%`;
-    });
+    const job = await runJob(
+      `/api/clip?${params}`,
+      (state) => {
+        labelEl.textContent = `${state.stage} ${Math.round(state.progress * 100)}%`;
+      },
+      { signal: abort.signal }
+    );
 
     saveJobFile(job);
 
@@ -753,6 +765,10 @@ async function downloadClip(peak, button, format) {
       labelEl.textContent = original;
     }, 2200);
   } catch (error) {
+    if (isAbort(error)) {
+      labelEl.textContent = original;
+      return;
+    }
     button.classList.add('is-error');
     labelEl.textContent = 'Failed';
     button.title = error.message;
@@ -768,8 +784,9 @@ async function downloadClip(peak, button, format) {
       labelEl.textContent = original;
     }, 2600);
   } finally {
+    downloads.delete(button);
     button.classList.remove('is-busy');
-    button.disabled = false;
+    if (!button.classList.contains('is-error')) button.title = '';
   }
 }
 

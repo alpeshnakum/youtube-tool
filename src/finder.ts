@@ -10,7 +10,7 @@ import { HEIGHTS, isVideoId, makeTempDir } from './shared';
 import { type Chapter, type Signal, type Signals, collectSignals } from './signals';
 import { transcribe } from './whisper';
 import { fetchHeatmap } from './youtube';
-import { ClipError } from './ytdlp';
+import { ClipError, throwIfCancelled } from './ytdlp';
 
 export const CATEGORIES = ['funny', 'useful', 'quotable', 'hook'] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -144,7 +144,7 @@ export function captionsFor(videoId: string): Promise<Segment[] | null> {
 export async function findMoments(req: FindRequest, control: JobControl): Promise<JobResult> {
   const { videoId, duration } = req;
   const heatmap = fetchHeatmap(videoId).then((r) => r.heatmap, () => []);
-  const cutSource = pickCutSource(videoId, duration);
+  const cutSource = pickCutSource(videoId, duration, control.signal);
   const ai = ollamaStatus();
 
   control.stage('Reading captions');
@@ -159,6 +159,7 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
       if (result.tempDir) await rm(result.tempDir, { recursive: true, force: true });
     }
   }
+  throwIfCancelled(control.signal);
   const segments = (transcript ?? []).filter((s) => s.text.trim()).sort((a, b) => a.start - b.start);
 
   control.stage('Collecting signals');
@@ -170,8 +171,10 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
       if (stage && stage !== lastStage) control.stage((lastStage = stage));
       control.progress(fraction);
     },
+    signal: control.signal,
   }).catch((): Signals => ({ comments: [], reactions: [], loudness: [], chapters: [], commentCount: 0 }));
 
+  throwIfCancelled(control.signal);
   control.stage('Scoring moments');
   const points = await heatmap;
   const tracks = buildTracks(duration, signals, points, segments);
@@ -182,6 +185,7 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   if (segments.length && candidates.length && (await ai).available) {
     control.stage('Rating with AI');
     usedAi = await rateWithAi(candidates, segments, req.categories, control);
+    throwIfCancelled(control.signal);
   }
 
   const best = Math.max(1e-6, ...candidates.flatMap((c) => req.categories.map((cat) => c.signal[cat])));
@@ -221,12 +225,12 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   return { file, filename: `${videoId}_moments.json`, tempDir };
 }
 
-async function pickCutSource(videoId: string, duration: number): Promise<number | null> {
+async function pickCutSource(videoId: string, duration: number, signal: AbortSignal): Promise<number | null> {
   for (const height of HEIGHTS) {
     if (await isCached(sourcePath(videoId, height))) return height;
   }
   if (duration > CUT_DOWNLOAD_MAX) return null;
-  return ensureSource(videoId, 360).then(() => 360, () => null);
+  return ensureSource(videoId, 360, undefined, signal).then(() => 360, () => null);
 }
 
 type Tracks = Record<Feature, Float64Array> & { commentCount: Float64Array };
@@ -445,7 +449,7 @@ async function rateWithAi(candidates: Candidate[], segments: Segment[], categori
         { role: 'user', content: items.map((x) => `Candidate ${x.id} (${Math.round(x.c.end - x.c.start)}s):\n${x.text}`).join('\n\n') },
       ],
       schema,
-      undefined,
+      control.signal,
       (text) => control.progress((text.match(/"reason"/g)?.length ?? 0) / items.length)
     );
   } catch {

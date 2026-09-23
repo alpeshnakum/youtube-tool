@@ -1,4 +1,4 @@
-import { runJob } from './jobs.js';
+import { isAbort, runJob } from './jobs.js';
 import { clock } from './editor/timeline.js';
 import { registerInspector } from './editor/shell.js';
 import { mountCaptionsTrack } from './editor/captionsTrack.js';
@@ -369,6 +369,7 @@ export function mountCaptions(panel, ctx) {
     LANGUAGES.map(([value, label]) => el('option', { value, textContent: label }))
   );
   const transcribeBtn = el('button', { type: 'button', className: 'btn btn--sm btn--edit', textContent: 'Transcribe', disabled: true });
+  const cancelBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Cancel', hidden: true });
   const vocals = el('input', { type: 'checkbox' });
   const vocalsLabel = el('label', { className: 'cap-check', hidden: true }, [vocals, 'Song — isolate vocals first']);
   const setupHint = el('p', { className: 'cap-hint', hidden: true, textContent: 'Transcription needs whisper.cpp: run scripts/setup-captions.sh.' });
@@ -386,7 +387,7 @@ export function mountCaptions(panel, ctx) {
     el('h2', { className: 'ed-panel__title', textContent: 'Captions' }),
     el('div', { className: 'cap-sources' }, [
       youtubeBtn,
-      el('div', { className: 'cap-row' }, [language, transcribeBtn]),
+      el('div', { className: 'cap-row' }, [language, transcribeBtn, cancelBtn]),
       vocalsLabel,
       setupHint,
       status,
@@ -581,6 +582,10 @@ export function mountCaptions(panel, ctx) {
   async function transcribe() {
     if (busy) return;
     const { start, end } = store.get().range;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    cancelBtn.addEventListener('click', cancel, { once: true });
+    cancelBtn.hidden = false;
     setBusy(true);
     setStatus('Starting…');
     try {
@@ -591,14 +596,17 @@ export function mountCaptions(panel, ctx) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ videoId, start, end, language: language.value, separateVocals: !vocalsLabel.hidden && vocals.checked }),
+          signal: abort.signal,
         }
       );
       const response = await fetch(`/api/jobs/${job.id}/file`);
       if (!response.ok) throw new Error('The transcript expired. Transcribe again.');
       load(await response.json(), 'Transcribed', 'transcribe');
     } catch (error) {
-      setStatus(error.message || 'Transcription failed.');
+      setStatus(isAbort(error) ? 'Transcription cancelled.' : error.message || 'Transcription failed.');
     } finally {
+      cancelBtn.removeEventListener('click', cancel);
+      cancelBtn.hidden = true;
       setBusy(false);
     }
   }

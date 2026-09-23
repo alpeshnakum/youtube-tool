@@ -207,7 +207,7 @@ export async function importYoutubeAudio(videoId: string, control: JobControl): 
     let asset = readAssetSync(assetId);
     if (!asset) {
       control.stage('Downloading audio');
-      const audio = await ensureAudio(videoId, control.progress);
+      const audio = await ensureAudio(videoId, control.progress, control.signal);
       control.stage('Preparing audio');
       const title = await fetchHeatmap(videoId).then(
         (info) => info.title,

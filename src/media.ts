@@ -5,7 +5,7 @@ import { Transform } from 'node:stream';
 import type { Request, Response } from 'express';
 import { type Patch, idrSyncPatch } from './keyframes';
 import { HEIGHTS, createLimiter, exists } from './shared';
-import { runYtDlp, videoFormat } from './ytdlp';
+import { cancelled, runYtDlp, videoFormat } from './ytdlp';
 
 export const MEDIA_DIR = path.resolve(process.cwd(), 'data/media');
 // User audio lives beside the video cache but is never pruned.
@@ -18,8 +18,16 @@ const limit = createLimiter(2, 16, 'Too many downloads are running right now. Tr
 
 // Full downloads are kept so every later clip, export and editor session for the same video
 // reuses them instead of going back to YouTube. Callers asking for a file that is already
-// downloading share that download and all receive its progress.
-const inFlight = new Map<string, { done: Promise<string>; listeners: Set<(f: number) => void> }>();
+// downloading share that download and all receive its progress. The download stops only when
+// every caller that shares it has cancelled; a caller without a signal keeps it going.
+interface Download {
+  done: Promise<string>;
+  listeners: Set<(f: number) => void>;
+  abort: AbortController;
+  waiters: number;
+  pinned: boolean;
+}
+const inFlight = new Map<string, Download>();
 const lastTouched = new Map<string, number>();
 const patches = new Map<string, Promise<Patch | null>>();
 
@@ -53,8 +61,8 @@ export async function anySource(videoId: string, height = 360): Promise<string> 
   return ensureSource(videoId, height);
 }
 
-export function ensureSource(videoId: string, height: number, onProgress?: (f: number) => void): Promise<string> {
-  return ensure(sourcePath(videoId, height), onProgress, 2, [
+export function ensureSource(videoId: string, height: number, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<string> {
+  return ensure(sourcePath(videoId, height), onProgress, signal, 2, [
     '-f',
     videoFormat(height),
     '--merge-output-format',
@@ -62,20 +70,39 @@ export function ensureSource(videoId: string, height: number, onProgress?: (f: n
   ]);
 }
 
-export function ensureAudio(videoId: string, onProgress?: (f: number) => void): Promise<string> {
-  return ensure(audioPath(videoId), onProgress, 1, ['-f', 'ba[ext=m4a]/ba', '-x', '--audio-format', 'm4a']);
+export function ensureAudio(videoId: string, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<string> {
+  return ensure(audioPath(videoId), onProgress, signal, 1, ['-f', 'ba[ext=m4a]/ba', '-x', '--audio-format', 'm4a']);
 }
 
-function ensure(file: string, onProgress: ((f: number) => void) | undefined, streams: number, format: string[]): Promise<string> {
-  const pending = inFlight.get(file);
-  if (pending) {
-    if (onProgress) pending.listeners.add(onProgress);
-    return pending.done;
+function ensure(file: string, onProgress: ((f: number) => void) | undefined, signal: AbortSignal | undefined, streams: number, format: string[]): Promise<string> {
+  if (signal?.aborted) return Promise.reject(cancelled());
+  const download = inFlight.get(file) ?? startDownload(file, streams, format);
+  if (onProgress) download.listeners.add(onProgress);
+  if (!signal) {
+    download.pinned = true;
+    return download.done;
   }
+  download.waiters++;
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      if (onProgress) download.listeners.delete(onProgress);
+      if (--download.waiters === 0 && !download.pinned) {
+        download.abort.abort();
+        // The next caller starts afresh instead of joining a download that is being killed.
+        if (inFlight.get(file) === download) inFlight.delete(file);
+      }
+      reject(cancelled());
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    download.done.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+  });
+}
 
-  const listeners = new Set<(f: number) => void>(onProgress ? [onProgress] : []);
+function startDownload(file: string, streams: number, format: string[]): Download {
+  const listeners = new Set<(f: number) => void>();
   const report = (fraction: number) => listeners.forEach((listener) => listener(fraction));
   const videoId = path.basename(path.dirname(file));
+  const abort = new AbortController();
 
   const done = (async () => {
     if (await exists(file)) {
@@ -91,16 +118,22 @@ function ensure(file: string, onProgress: ((f: number) => void) | undefined, str
         timeoutMs: SOURCE_TIMEOUT_MS,
         onProgress: report,
         streams,
+        signal: abort.signal,
       });
-    });
+    }, abort.signal);
     if (!(await exists(file))) throw new Error('yt-dlp produced no output file.');
     patches.delete(file);
     await prune(videoId);
     return file;
-  })().finally(() => inFlight.delete(file));
+  })().finally(() => {
+    if (inFlight.get(file) === download) inFlight.delete(file);
+  });
+  // Waiters get the rejection through their own promise; this copy only must not go unhandled.
+  done.catch(() => {});
 
-  inFlight.set(file, { done, listeners });
-  return done;
+  const download: Download = { done, listeners, abort, waiters: 0, pinned: false };
+  inFlight.set(file, download);
+  return download;
 }
 
 // Serves cached media with Range support. MP4 video gets the IDR-only `stss` from keyframes.ts

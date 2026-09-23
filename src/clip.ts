@@ -56,18 +56,19 @@ export async function downloadClip(
   const stampPart = span ? `_${stamp(start)}-${stamp(end)}` : '';
   const filename = audioOnly ? `${videoId}${stampPart}.mp3` : `${videoId}${stampPart}_${maxHeight}p.mp4`;
 
+  const signal = control?.signal;
   return limit(async () => {
     if (audioOnly) return audioClip(videoId, span, filename, control);
 
     const cached = await isCached(sourcePath(videoId, maxHeight));
     if (!span || cached || end - start > SECTION_MAX_SECONDS) {
       control?.stage('Downloading video');
-      const source = await ensureSource(videoId, maxHeight, control?.progress);
+      const source = await ensureSource(videoId, maxHeight, control?.progress, signal);
       if (!span) return { file: source, filename };
       return cut(source, span, filename, control);
     }
     return sectionClip(videoId, span, maxHeight, filename, control);
-  });
+  }, signal);
 }
 
 async function inTempDir(filename: string, work: (file: string) => Promise<void>): Promise<JobResult> {
@@ -90,18 +91,19 @@ function cut(source: string, { start, end }: Span, filename: string, control?: J
     runFfmpeg(['-ss', String(start), '-to', String(end), '-i', source, '-c', 'copy', '-avoid_negative_ts', 'make_zero', file], {
       durationSeconds: end - start,
       onProgress: control?.progress,
+      signal: control?.signal,
     })
   );
 }
 
 async function audioClip(videoId: string, span: Span | null, filename: string, control?: JobControl): Promise<JobResult> {
   control?.stage('Downloading audio');
-  const audio = await ensureAudio(videoId, control?.progress);
+  const audio = await ensureAudio(videoId, control?.progress, control?.signal);
   control?.stage('Converting to MP3');
   return inTempDir(filename, (file) =>
     runFfmpeg(
       [...(span ? ['-ss', String(span.start), '-to', String(span.end)] : []), '-i', audio, '-vn', '-c:a', 'libmp3lame', '-q:a', '0', file],
-      { durationSeconds: span ? span.end - span.start : undefined, onProgress: control?.progress }
+      { durationSeconds: span ? span.end - span.start : undefined, onProgress: control?.progress, signal: control?.signal }
     )
   );
 }
@@ -123,7 +125,7 @@ async function sectionClip(videoId: string, { start, end }: Span, maxHeight: num
         path.join(tempDir, 'clip.%(ext)s'),
         `https://www.youtube.com/watch?v=${videoId}`,
       ],
-      { timeoutMs: Math.max(MIN_TIMEOUT_MS, (end - start) * 4000), onProgress: control?.progress, streams: 2 }
+      { timeoutMs: Math.max(MIN_TIMEOUT_MS, (end - start) * 4000), onProgress: control?.progress, streams: 2, signal: control?.signal }
     );
     const produced = (await readdir(tempDir)).find((name) => name.startsWith('clip.'));
     if (!produced) throw new ClipError('yt-dlp produced no output file.');

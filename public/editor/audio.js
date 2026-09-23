@@ -1,4 +1,4 @@
-import { runJob } from '../jobs.js';
+import { isAbort, runJob } from '../jobs.js';
 import { parseTime } from '../time.js';
 import { clock } from './timeline.js';
 import { registerTool, registerInspector, registerExportHook } from './shell.js';
@@ -694,14 +694,21 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
     uploadFiles([...event.dataTransfer.files]);
   });
 
+  let importing = null;
   ytForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    // Submitting again while an import runs cancels it.
+    if (importing) {
+      importing.abort();
+      return;
+    }
     const url = ytInput.value.trim();
     if (!url) {
       ytInput.focus();
       return;
     }
-    ytButton.disabled = true;
+    importing = new AbortController();
+    ytButton.title = 'Click again to cancel';
     ytButton.classList.add('is-busy');
     ytNote.hidden = true;
     try {
@@ -710,7 +717,7 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
         ({ stage, progress }) => {
           ytLabel.textContent = progress ? `${stage.replace(/ audio$/, '')} ${Math.round(progress * 100)}%` : stage.replace(/ audio$/, '');
         },
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }), signal: importing.signal }
       );
       const response = await fetch(`/api/jobs/${job.id}/file`);
       const asset = await response.json();
@@ -719,10 +726,11 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
       ytInput.value = '';
       notify(`“${asset.name}” is in your library.`);
     } catch (error) {
-      ytNote.textContent = error.message || 'Import failed.';
+      ytNote.textContent = isAbort(error) ? 'Import cancelled.' : error.message || 'Import failed.';
       ytNote.hidden = false;
     } finally {
-      ytButton.disabled = false;
+      importing = null;
+      ytButton.title = '';
       ytButton.classList.remove('is-busy');
       ytLabel.textContent = 'Import';
     }

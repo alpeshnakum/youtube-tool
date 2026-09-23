@@ -1,4 +1,4 @@
-import { runJob, saveJobFile } from './jobs.js';
+import { isAbort, runJob, saveJobFile } from './jobs.js';
 import { mountCaptions } from './captions.js';
 import { mountMoments } from './moments.js';
 import { createStore } from './editor/store.js';
@@ -17,6 +17,7 @@ const el = (id) => document.getElementById(id);
 const video = el('video');
 const overlay = el('caption-overlay');
 const exportBtn = el('export');
+const exportCancelBtn = el('export-cancel');
 const undoBtn = el('undo');
 const redoBtn = el('redo');
 
@@ -202,17 +203,21 @@ async function init() {
   });
 
   let ready = false;
-  let exporting = false;
+  let exporting = null;
   preview.onReady((value) => {
     ready = value;
-    exportBtn.disabled = !ready || exporting;
+    exportBtn.disabled = !ready || Boolean(exporting);
   });
+
+  exportCancelBtn.addEventListener('click', () => exporting?.abort());
 
   exportBtn.addEventListener('click', async () => {
     const label = exportBtn.querySelector('.btn__label');
-    exporting = true;
+    exporting = new AbortController();
+    const { signal } = exporting;
     exportBtn.disabled = true;
     exportBtn.classList.add('is-busy');
+    exportCancelBtn.hidden = false;
     const state = store.get();
 
     const body = {
@@ -234,14 +239,16 @@ async function init() {
         ({ stage: name, progress }) => {
           label.textContent = `${name} ${Math.round(progress * 100)}%`;
         },
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
       );
       saveJobFile(job);
       preview.notify(`Exported ${job.filename}.`);
     } catch (error) {
-      preview.notify(error.message || 'Export failed.');
+      if (isAbort(error)) preview.notify('Export cancelled.');
+      else preview.notify(error.message || 'Export failed.', 15000);
     } finally {
-      exporting = false;
+      exporting = null;
+      exportCancelBtn.hidden = true;
       exportBtn.disabled = !ready;
       exportBtn.classList.remove('is-busy');
       label.textContent = 'Export';
