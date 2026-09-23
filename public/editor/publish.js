@@ -1,5 +1,7 @@
-import { registerTool } from './shell.js';
-import { el } from './util.js';
+import { isAbort, runJob, saveJobFile } from '../jobs.js';
+import { baseCrop } from './preview.js';
+import { registerTool, runExportHooks } from './shell.js';
+import { el, newId } from './util.js';
 
 const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7" /><path d="M12 3v12M7 8l5-5 5 5" /></svg>';
 
@@ -62,6 +64,37 @@ async function copy(text) {
   }
 }
 
+const COVER_STYLE = { font: 'Montserrat Black', size: 8, color: '#ffffff', outline: '#000000', outlineWidth: 8, shadow: 0, shadowColor: '#000000', box: false, boxColor: '#000000', boxOpacity: 100, bold: false, italic: false, uppercase: true, align: 'center', animation: 'none' };
+
+// A cover (the clip's own size) or a 1280×720 YouTube thumbnail: the frame at `time` with its
+// crop, grade and watermark, plus the title in big letters instead of captions and texts.
+async function renderCover({ state, preview, captions, videoId, videoTitle, time, title, thumbnail, signal, onUpdate }) {
+  const output = thumbnail ? { width: 1280, height: 720 } : state.output;
+  const crop = thumbnail ? baseCrop({ output, zoom: 1, center: state.center }, preview.getSource()) : preview.cropAt(time);
+  const text = title.trim() ? [{ id: newId(), start: 0, end: 1, text: title.trim(), x: 0.5, y: thumbnail ? 0.5 : 0.32, preset: 'cover', style: { ...COVER_STYLE, size: thumbnail ? 13 : 8 } }] : [];
+  const cover = {
+    ...state,
+    output,
+    range: { start: time, end: time + 1 },
+    keyframes: null,
+    captions: { ...state.captions, segments: [] },
+    texts: text,
+    progress: { ...state.progress, enabled: false },
+  };
+  const body = { videoId, height: state.quality, start: time, end: time + 1, still: time, crop, output, filename: `${exportFilename(state, videoTitle).replace(/ \d+x\d+\.mp4$/, '')} ${thumbnail ? 'thumbnail' : 'cover'}` };
+  const ass = captions?.assFor(cover);
+  if (ass) body.ass = ass;
+  await runExportHooks(body, cover);
+  delete body.audio;
+  const job = await runJob('/api/export', ({ stage, progress }) => onUpdate(`${stage} ${Math.round(progress * 100)}%`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  saveJobFile(job);
+}
+
 export const uploadText = ({ title, description, hashtags }) => [title, description, hashtags].map((s) => s.trim()).filter(Boolean).join('\n\n');
 
 export function registerPublish() {
@@ -107,12 +140,74 @@ export function registerPublish() {
       fpsSelect.addEventListener('change', () => setSettings({ fps: fpsSelect.value ? Number(fpsSelect.value) : null }));
       loudness.addEventListener('change', () => setSettings({ normalize: loudness.checked }));
 
+      const bestBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Best frame' });
+      const coverTime = el('span', { className: 'ed-hint', textContent: 'Uses the frame at the playhead.' });
+      const coverTitle = el('input', { type: 'text', className: 'tx-input pb-input', maxLength: 80, placeholder: 'Cover title (empty = none)' });
+      const coverBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Cover PNG' });
+      const thumbBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Thumbnail 1280×720' });
+      const coverNote = el('p', { className: 'ed-note', hidden: true });
+      const sayCover = (text) => {
+        coverNote.textContent = text;
+        coverNote.hidden = !text;
+      };
+      coverTitle.addEventListener('input', () => (coverTitle.dataset.edited = 'true'));
+
+      bestBtn.addEventListener('click', async () => {
+        const { range, quality } = store.get();
+        bestBtn.disabled = true;
+        sayCover('');
+        try {
+          const response = await fetch(`/api/bestframe?v=${videoId}&height=${quality}&start=${range.start}&end=${range.end}`);
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(payload.error || 'Could not pick a frame.');
+          ctx.video.pause();
+          ctx.seek(payload.time);
+        } catch (error) {
+          sayCover(error.message);
+        } finally {
+          bestBtn.disabled = false;
+        }
+      });
+
+      for (const [button, thumbnail] of [[coverBtn, false], [thumbBtn, true]]) {
+        button.addEventListener('click', async () => {
+          const label = button.textContent;
+          const abort = new AbortController();
+          coverBtn.disabled = thumbBtn.disabled = true;
+          sayCover('');
+          try {
+            await renderCover({
+              state: store.get(),
+              preview: ctx.preview,
+              captions: ctx.captions,
+              videoId,
+              videoTitle: ctx.videoTitle,
+              time: ctx.video.currentTime,
+              title: coverTitle.value,
+              thumbnail,
+              signal: abort.signal,
+              onUpdate: (text) => (button.textContent = text),
+            });
+          } catch (error) {
+            if (!isAbort(error)) sayCover(error.message);
+          } finally {
+            button.textContent = label;
+            coverBtn.disabled = thumbBtn.disabled = false;
+          }
+        });
+      }
+
       panel.replaceChildren(
         el('h2', { className: 'ed-panel__title', textContent: 'Publish' }),
         el('div', { className: 'tx-row' }, [el('span', { textContent: 'Quality' }), qualitySelect]),
         el('div', { className: 'tx-row' }, [el('span', { textContent: 'Frames' }), fpsSelect]),
         el('label', { className: 'tx-row pb-check' }, [loudness, 'Even out the volume (−14 LUFS, like the apps)']),
         fileName,
+        el('h3', { className: 'ed-sub', textContent: 'Cover & thumbnail' }),
+        el('div', { className: 'ed-row pb-cover-pick' }, [bestBtn, coverTime]),
+        coverTitle,
+        el('div', { className: 'ed-row' }, [coverBtn, thumbBtn]),
+        coverNote,
         el('h3', { className: 'ed-sub', textContent: 'Upload text' }),
         el('div', { className: 'ed-row pb-actions' }, [writeBtn, cancelBtn]),
         note,
@@ -130,6 +225,7 @@ export function registerPublish() {
         loudness.checked = s.normalize;
         fileName.textContent = `Saves as “${exportFilename(store.get(), ctx.videoTitle)}”`;
         const m = meta();
+        if (coverTitle.dataset.edited !== 'true' && document.activeElement !== coverTitle) coverTitle.value = m.title;
         for (const [key, field] of Object.entries(fields)) if (document.activeElement !== field) field.value = m[key] ?? '';
         copyAll.disabled = !uploadText(m);
       }

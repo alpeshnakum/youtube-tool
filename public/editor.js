@@ -129,6 +129,7 @@ async function init() {
     overlayCanvas: overlay,
     timeline,
     notify: preview.notify,
+    preview,
     videoId,
     videoTitle: meta.title,
     duration,

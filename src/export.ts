@@ -92,6 +92,8 @@ export interface ExportRequest {
   filename: string;
   grade?: Grade;
   logos?: Logo[];
+  // A cover or thumbnail: one PNG of the frame at this time (absolute seconds) instead of a video.
+  still?: number;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -127,7 +129,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -173,6 +175,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   ) {
     throw new ClipError('Invalid logo.', 400);
   }
+  if (still !== undefined && !(finite(still) && still >= start && still <= end)) throw new ClipError('Invalid cover time.', 400);
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -188,7 +191,8 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     fps,
     grade,
     logos,
-    filename: safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`,
+    still,
+    filename: (safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`).replace(/\.mp4$/, still === undefined ? '.mp4' : '.png'),
   };
 }
 
@@ -381,20 +385,32 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     const { audio } = req;
     // Track inputs are cut short so a long file is not decoded past the part the mix uses.
     const logos = req.logos ?? [];
+    const still = req.still !== undefined;
+    const tracks = still ? [] : (audio?.tracks ?? []);
     const inputs = [
-      '-ss', String(req.start), '-to', String(req.end), '-i', source,
-      ...(audio?.tracks ?? []).flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
+      ...(still ? ['-ss', String(req.still), '-i', source] : ['-ss', String(req.start), '-to', String(req.end), '-i', source]),
+      ...tracks.flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
       ...logos.flatMap((l) => ['-i', imagePath(l.image)]),
     ];
     // Logos go over the graded picture and under the captions; each image input is one frame
     // that overlay keeps showing to the end.
-    const firstLogo = 1 + (audio?.tracks.length ?? 0);
+    const firstLogo = 1 + tracks.length;
     const video = [`[0:v]${filters.join(',')}[p0]`];
     logos.forEach((l, i) => {
       video.push(`[${firstLogo + i}:v]scale=${l.width}:-2,format=rgba,colorchannelmixer=aa=${l.opacity.toFixed(3)}[l${i}]`);
       video.push(`[p${i}][l${i}]overlay=x=${Math.round(l.x)}:y=${Math.round(l.y)}:eval=init[p${i + 1}]`);
     });
     video.push(`[p${logos.length}]${subtitles || 'null'}[v]`);
+
+    if (still) {
+      const filterFile = path.join(tempDir, 'filter.txt');
+      await writeFile(filterFile, video.join(';'));
+      const file = path.join(tempDir, 'cover.png');
+      control.stage('Rendering');
+      await runFfmpeg([...inputs, '-filter_complex_script', filterFile, '-map', '[v]', '-frames:v', '1', '-update', '1', file], { signal: control.signal });
+      return { file, filename: req.filename, tempDir };
+    }
+
     const ducked = audio && !audio.original.muted && audio.tracks.some((t) => t.duckDb < 0);
     const speech = ducked ? await speechCurve(req.videoId, req.start, req.end) : [];
     const mix = audio ? audioGraph(audio, length, 'mix', speech) : '[0:a]anull[mix]';
@@ -428,4 +444,21 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     await rm(tempDir, { recursive: true, force: true });
     throw error;
   }
+}
+
+// The most representative frame of a stretch (ffmpeg's thumbnail filter: closest to the average
+// colour histogram, which skips blurry transitions and flashes), sampled twice a second.
+export async function bestFrame(videoId: string, height: number, start: number, end: number): Promise<number> {
+  const source = await ensureSource(videoId, height);
+  const frames = Math.max(1, Math.round((end - start) * 2));
+  let time = NaN;
+  await runFfmpeg(['-ss', String(start), '-to', String(end), '-i', source, '-an', '-sn', '-vf', `fps=2,scale=320:-2,thumbnail=n=${frames},showinfo`, '-f', 'null', '-'], {
+    timeoutMs: 5 * 60_000,
+    onStderr: (text) => {
+      const match = /pts_time:([\d.]+)/.exec(text);
+      if (match && Number.isNaN(time)) time = Number(match[1]);
+    },
+  });
+  if (!Number.isFinite(time)) throw new ClipError('Could not pick a frame.', 502);
+  return Math.min(end, start + time);
 }
