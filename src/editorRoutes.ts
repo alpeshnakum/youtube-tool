@@ -3,6 +3,7 @@ import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, l
 import { filmstrip } from './filmstrip';
 import { lutExists, lutPath, saveLut } from './luts';
 import { imageExists, imagePath, saveImage } from './images';
+import { dub, listVoices, validateDub, voiceover } from './tts';
 import { publicJob, startJob } from './jobs';
 import { HEIGHTS, isVideoId } from './shared';
 import { extractVideoId } from './youtube';
@@ -48,6 +49,28 @@ router.get('/api/waveform', async (req, res) => {
     if (isVideoId(v)) res.json(await videoWaveform(v));
     else if (isAssetId(asset)) res.json(await assetWaveform(asset));
     else res.status(400).json({ error: 'Pass a video id or an audio asset id.' });
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.get('/api/voices', async (_req, res) => {
+  res.json(await listVoices());
+});
+
+router.post('/api/tts', (req, res) => {
+  const { text, voice } = req.body ?? {};
+  if (typeof text !== 'string' || !text.trim() || text.length > 5000 || typeof voice !== 'string') {
+    res.status(400).json({ error: 'Type something to read out.' });
+    return;
+  }
+  res.status(202).json(publicJob(startJob((control) => voiceover({ text, voice }, control))));
+});
+
+router.post('/api/dub', (req, res) => {
+  try {
+    const request = validateDub(req.body ?? {});
+    res.status(202).json(publicJob(startJob((control) => dub(request, control))));
   } catch (error) {
     fail(res, error);
   }

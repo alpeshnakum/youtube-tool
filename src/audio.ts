@@ -130,7 +130,7 @@ async function decodePeaks(source: string): Promise<Waveform> {
 }
 
 // Moves a ready m4a into the library; decoding its waveform also gives the exact duration.
-async function addAsset(assetId: string, file: string, name: string): Promise<AudioAsset> {
+export async function addAsset(assetId: string, file: string, name: string): Promise<AudioAsset> {
   await mkdir(ASSETS_DIR, { recursive: true });
   await rename(file, assetPath(assetId));
   const { duration } = await waveform(assetPath(assetId), waveformPath(assetId));

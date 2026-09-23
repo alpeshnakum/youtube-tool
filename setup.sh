@@ -79,6 +79,7 @@ step "auto reframe: face detection model"
 bash "$ROOT/scripts/setup-reframe.sh"
 bash "$ROOT/scripts/setup-audio-events.sh"
 bash "$ROOT/scripts/setup-diarization.sh"
+bash "$ROOT/scripts/setup-tts.sh"
 
 if [ "$WITH_AI" = 1 ]; then
   step "AI moment picks: Ollama + model"

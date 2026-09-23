@@ -574,3 +574,15 @@
   flex: 1;
   min-width: 0;
 }
+
+.au-tts {
+  margin-top: 8px;
+}
+
+.au-check {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}

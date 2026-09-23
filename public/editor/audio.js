@@ -366,7 +366,8 @@ export function registerAudio() {
   });
 }
 
-function mountAudio(panel, { store, video, timeline, notify, duration }) {
+function mountAudio(panel, ctx) {
+  const { store, video, timeline, notify, duration } = ctx;
   let library = null;
   let filter = '';
   let playingId = null;
@@ -396,14 +397,14 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
     if (selection.type === 'audio' && selection.id === id) store.set({ selection: { type: null, id: null } }, { history: false });
   }
 
-  function addTrack(asset) {
+  function addTrack(asset, { at, ...extra } = {}) {
     if (state().audio.tracks.length >= MAX_TRACKS) {
       notify(`A clip can have up to ${MAX_TRACKS} sounds.`);
       return;
     }
     const { range } = state();
     const length = range.end - range.start;
-    let start = clamp(video.currentTime - range.start, 0, length);
+    let start = at ?? clamp(video.currentTime - range.start, 0, length);
     if (start > length - 0.5) start = 0;
     const track = {
       id: newId(),
@@ -417,6 +418,7 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
       fadeOut: 0,
       // Background music is the usual case: it steps back while someone talks.
       duckDb: -12,
+      ...extra,
     };
     setTracks((tracks) => [...tracks, track]);
     store.set({ selection: { type: 'audio', id: track.id } }, { history: false });
@@ -445,7 +447,18 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
       <input type="search" placeholder="Search sounds" aria-label="Search sounds" data-a="search" />
     </label>
     <ul class="au-list" data-a="list" aria-label="Sounds"></ul>
-    <p class="ed-hint au-empty" data-a="empty" hidden></p>`;
+    <p class="ed-hint au-empty" data-a="empty" hidden></p>
+    <div data-a="voice-box" hidden>
+      <h3 class="ed-sub">Voice</h3>
+      <div class="tx-row"><span>Voice</span><select class="tx-select" data-a="voice" aria-label="Voice"></select></div>
+      <textarea class="tx-input au-tts" data-a="tts-text" rows="3" maxlength="5000" placeholder="Type a voiceover to read out at the playhead"></textarea>
+      <div class="ed-row">
+        <button class="btn btn--sm btn--ghost" type="button" data-a="tts-go"><span class="btn__label">Read out</span><span class="spinner" aria-hidden="true"></span></button>
+        <button class="btn btn--sm btn--ghost" type="button" data-a="dub-go" title="Every caption in the clip read by the voice at its own time"><span class="btn__label">Dub the captions</span><span class="spinner" aria-hidden="true"></span></button>
+      </div>
+      <label class="au-check" data-a="dub-bg-row" hidden><input type="checkbox" data-a="dub-bg" /> Keep the music and effects under the dub (Demucs, about as long as the clip)</label>
+      <p class="ed-note" data-a="tts-note" hidden></p>
+    </div>`;
 
   const a = (name) => panel.querySelector(`[data-a="${name}"]`);
   const drop = a('drop');
@@ -776,6 +789,71 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
       ytButton.classList.remove('is-busy');
       ytLabel.textContent = 'Import';
     }
+  });
+
+  // Voiceover and dubbing with the local Piper voices.
+  const voiceBox = a('voice-box');
+  const voiceSelect = a('voice');
+  const ttsNote = a('tts-note');
+  const sayTts = (text) => {
+    ttsNote.textContent = text;
+    ttsNote.hidden = !text;
+  };
+  fetch('/api/voices')
+    .then((r) => r.json())
+    .then((voices) => {
+      voiceSelect.replaceChildren(...voices.map((v) => Object.assign(document.createElement('option'), { value: v.id, textContent: v.label })));
+      voiceBox.hidden = !voices.length;
+    })
+    .catch(() => {});
+  fetch('/api/captions/status')
+    .then((r) => r.json())
+    .then((tools) => (a('dub-bg-row').hidden = !tools.demucs))
+    .catch(() => {});
+
+  async function voiceJob(button, url, body, onAssets) {
+    button.disabled = true;
+    button.classList.add('is-busy');
+    const label = button.querySelector('.btn__label');
+    const idle = label.textContent;
+    sayTts('');
+    try {
+      const job = await runJob(url, ({ stage, progress }) => (label.textContent = progress ? `${stage} ${Math.round(progress * 100)}%` : stage), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const response = await fetch(`/api/jobs/${job.id}/file`);
+      const assets = await response.json();
+      if (!response.ok) throw new Error(assets.error || 'Could not make the voice.');
+      for (const asset of assets) addToLibrary(asset);
+      onAssets(assets);
+    } catch (error) {
+      sayTts(error.message || 'Could not make the voice.');
+    } finally {
+      label.textContent = idle;
+      button.disabled = false;
+      button.classList.remove('is-busy');
+    }
+  }
+
+  a('tts-go').addEventListener('click', () => {
+    const text = a('tts-text').value.trim();
+    if (!text) return sayTts('Type what the voice should say.');
+    voiceJob(a('tts-go'), '/api/tts', { text, voice: voiceSelect.value }, ([asset]) => addTrack(asset, { duckDb: 0 }));
+  });
+
+  a('dub-go').addEventListener('click', () => {
+    const { range, videoId } = state();
+    const lines = (ctx.captions?.getSegments() ?? []).filter((s) => s.end > range.start && s.start < range.end);
+    if (!lines.length) return sayTts('Load, transcribe or translate captions first; the dub reads them out.');
+    voiceJob(a('dub-go'), '/api/dub', { videoId, start: range.start, end: range.end, voice: voiceSelect.value, lines, background: a('dub-bg').checked }, ([dubbed, background]) => {
+      addTrack(dubbed, { at: 0, duckDb: 0 });
+      if (background) addTrack(background, { at: 0, duckDb: 0 });
+      // The original voice gives way: muted when its music came back separately, else far down.
+      store.set((s) => ({ audio: { ...s.audio, original: background ? { ...s.audio.original, muted: true } : { ...s.audio.original, volumeDb: -24 } } }));
+      notify(background ? 'Dub added; the original is muted and its music plays underneath.' : 'Dub added; the original sound is turned down to −24 dB.');
+    });
   });
 
   const selectOriginal = () => store.set({ selection: { type: 'audio', id: 'original' } }, { history: false });
