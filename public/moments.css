@@ -1,0 +1,100 @@
+.moments__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.moments__head .ed-panel__title {
+  margin-bottom: 0;
+}
+
+.moments__head .btn--sm {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 0.8rem;
+}
+
+.moments__hint {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.moments__sub {
+  margin: 14px 0 8px;
+  color: var(--faint);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.moments__list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.moment {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 170ms var(--ease), border-color 170ms var(--ease);
+}
+
+.moment:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.moment:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.moment.is-active {
+  border-color: var(--accent);
+}
+
+.moment__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.moment__score {
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 176, 62, 0.14);
+  color: var(--accent-warm);
+  font-size: 0.72rem;
+}
+
+.moment__title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.moment__reason {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}

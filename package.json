@@ -8,7 +8,9 @@
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "@mediapipe/tasks-vision": "^1.0.1",
+    "express": "^5.1.0",
+    "jassub": "^2.5.16"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

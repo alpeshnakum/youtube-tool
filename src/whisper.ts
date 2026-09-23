@@ -1,0 +1,190 @@
+import { spawn } from 'node:child_process';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Segment, Transcript, Word } from './captions';
+import { runFfmpeg } from './ffmpeg';
+import type { JobControl, JobResult } from './jobs';
+import { ensureAudio } from './media';
+import { createLimiter, exists, isVideoId, makeTempDir } from './shared';
+import { ClipError, killGroup } from './ytdlp';
+
+const TOOLS_DIR = path.resolve(process.cwd(), '.tools');
+const WHISPER_BIN = path.join(TOOLS_DIR, 'whisper.cpp/build/bin/whisper-cli');
+const MODELS_DIR = path.join(TOOLS_DIR, 'models');
+const DEMUCS_BIN = path.join(TOOLS_DIR, 'demucs/bin/demucs');
+const PREFERRED_MODEL = 'small';
+// whisper.cpp scales with physical cores; hyperthreads add little.
+const THREADS = Math.max(1, Math.floor(os.availableParallelism() / 2));
+
+export interface TranscribeRequest {
+  videoId: string;
+  start: number;
+  end: number;
+  language: string;
+  separateVocals: boolean;
+}
+
+// Demucs alone can take several GB of RAM; one transcription at a time.
+const limit = createLimiter(1, 4, 'A transcription is already running. Try again when it finishes.');
+
+export async function listModels(): Promise<string[]> {
+  const files = await readdir(MODELS_DIR).catch(() => []);
+  return files.filter((f) => /^ggml-.+\.bin$/.test(f)).map((f) => f.slice(5, -4));
+}
+
+export async function toolStatus() {
+  const models = await listModels();
+  return {
+    whisper: (await exists(WHISPER_BIN)) && models.length > 0,
+    demucs: await exists(DEMUCS_BIN),
+    models,
+  };
+}
+
+export function validateTranscribe(body: Partial<TranscribeRequest>): TranscribeRequest {
+  const { videoId, start, end, language = 'auto', separateVocals = false } = body;
+  if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
+  if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
+    throw new ClipError('Invalid range.', 400);
+  }
+  if (typeof language !== 'string' || !/^(auto|[a-z]{2,3})$/.test(language)) throw new ClipError('Invalid language.', 400);
+  return { videoId, start, end, language, separateVocals: separateVocals === true };
+}
+
+function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: string) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    let tail = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child.pid);
+    }, timeoutMs);
+    child.stderr.on('data', (chunk) => {
+      const text = String(chunk);
+      tail = (tail + text).slice(-2000);
+      onStderr(text);
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new ClipError(`${path.basename(bin)}: ${error.message}`, 503));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new ClipError(`${path.basename(bin)} timed out.`, 504));
+      else if (code === 0) resolve();
+      else reject(new ClipError(`${path.basename(bin)} failed: ${tail.trim().split('\n').at(-1) ?? code}`));
+    });
+  });
+}
+
+const lastPercent = (text: string, pattern: RegExp) => {
+  const match = [...text.matchAll(pattern)].at(-1);
+  return match ? Number(match[1]) / 100 : null;
+};
+
+// Word timings come from -ml 1 -sow: whisper then emits one segment per whole word, which keeps
+// multi-byte scripts intact (raw tokens can split a character). Sentences are rebuilt here.
+function groupWords(words: Word[]): Segment[] {
+  const segments: Segment[] = [];
+  let current: Word[] = [];
+  const flush = () => {
+    if (!current.length) return;
+    segments.push({
+      start: current[0].start,
+      end: current.at(-1)!.end,
+      text: current.map((w) => w.text).join(' '),
+      words: current,
+    });
+    current = [];
+  };
+  for (const word of words) {
+    const prev = current.at(-1);
+    if (prev && (word.start - prev.end > 0.8 || word.end - current[0].start > 6 || current.length >= 12)) flush();
+    current.push(word);
+    if (/[.?!।۔؟]["')\]]?$/.test(word.text)) flush();
+  }
+  flush();
+  return segments;
+}
+
+interface WhisperJson {
+  result?: { language?: string };
+  transcription?: { offsets: { from: number; to: number }; text: string }[];
+}
+
+export function transcribe(req: TranscribeRequest, control: JobControl): Promise<JobResult> {
+  control.stage('Waiting for the previous transcription');
+  return limit(() => transcribeNow(req, control));
+}
+
+async function transcribeNow(req: TranscribeRequest, control: JobControl): Promise<JobResult> {
+  const models = await listModels();
+  const model = models.includes(PREFERRED_MODEL) ? PREFERRED_MODEL : models[0];
+  if (!(await exists(WHISPER_BIN)) || !model) {
+    throw new ClipError('whisper.cpp is not installed. Run scripts/setup-captions.sh.', 503);
+  }
+  const separate = req.separateVocals && (await exists(DEMUCS_BIN));
+
+  control.stage('Downloading audio');
+  const audio = await ensureAudio(req.videoId, control.progress);
+
+  const tempDir = await makeTempDir('transcribe');
+  try {
+    const duration = req.end - req.start;
+    // Generous: Demucs on CPU runs around 1–2× real time, whisper faster.
+    const timeoutMs = Math.max(10 * 60_000, duration * 20_000);
+    const wav = path.join(tempDir, 'speech.wav');
+    let input = audio;
+    let inputArgs = ['-ss', String(req.start), '-to', String(req.end)];
+
+    if (separate) {
+      control.stage('Isolating vocals');
+      const mix = path.join(tempDir, 'mix.wav');
+      await runFfmpeg([...inputArgs, '-i', audio, '-ac', '2', '-ar', '44100', mix]);
+      const outDir = path.join(tempDir, 'separated');
+      await run(DEMUCS_BIN, ['-n', 'htdemucs', '--two-stems', 'vocals', '-d', 'cpu', '-o', outDir, mix], timeoutMs, (text) => {
+        const fraction = lastPercent(text, /(\d+)%\|/g);
+        if (fraction !== null) control.progress(fraction);
+      });
+      input = path.join(outDir, 'htdemucs', 'mix', 'vocals.wav');
+      inputArgs = [];
+    }
+
+    await runFfmpeg([...inputArgs, '-i', input, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav]);
+
+    control.stage('Transcribing');
+    const outBase = path.join(tempDir, 'transcript');
+    await run(
+      WHISPER_BIN,
+      ['-m', path.join(MODELS_DIR, `ggml-${model}.bin`), '-f', wav, '-l', req.language, '-t', String(THREADS),
+        '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp'],
+      timeoutMs,
+      (text) => {
+        const fraction = lastPercent(text, /progress =\s*(\d+)%/g);
+        if (fraction !== null) control.progress(fraction);
+      }
+    );
+
+    const data: WhisperJson = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));
+    const words = (data.transcription ?? [])
+      .map((t) => ({
+        start: Math.round((req.start + t.offsets.from / 1000) * 1000) / 1000,
+        end: Math.round((req.start + Math.min(t.offsets.to / 1000, duration)) * 1000) / 1000,
+        text: t.text.trim(),
+      }))
+      .filter((w) => w.text && !/^[[(].*[\])]$/.test(w.text));
+
+    const transcript: Transcript = {
+      language: data.result?.language ?? (req.language === 'auto' ? 'und' : req.language),
+      segments: groupWords(words),
+    };
+    const file = path.join(tempDir, 'captions.json');
+    await writeFile(file, JSON.stringify(transcript));
+    return { file, filename: `${req.videoId}_captions.json`, tempDir };
+  } catch (error) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+}

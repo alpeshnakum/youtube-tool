@@ -1,6 +1,9 @@
-# YouTube Heatmap Analyzer
+# YouTube Heatmap Analyzer + Shorts Studio
 
-Paste a YouTube URL, get the video's **Most Replayed** heatmap rendered as an interactive graph plus the top replayed time ranges.
+Paste a YouTube URL, get the video's **Most Replayed** heatmap rendered as an interactive graph plus
+the top replayed time ranges — then turn any range into a vertical/square short in the editor:
+reframe (by hand or following faces), timed animated captions, export. Everything runs locally with
+free tools; progress and design decisions are tracked in `PROGRESS.md`.
 
 Runs locally only — search and clip download shell out to `yt-dlp` and `ffmpeg`, and YouTube serves
 them happily from a home connection. (Both are bot-checked hard from datacenter IPs, so a cloud host
@@ -11,15 +14,38 @@ would need cookies, proxies and a PO-token provider to do the same job.)
 - Node 18+ (uses global `fetch`)
 - `yt-dlp` and `ffmpeg` on `PATH` — needed for search and clip download; the heatmap works without
   them. Set `YTDLP_BIN` to point elsewhere.
+- [Deno](https://deno.com) (recommended) — yt-dlp has to run YouTube's player JavaScript to get
+  working stream URLs. Deno is its default runtime and runs that code sandboxed (no file, network or
+  env access). Without any JS runtime yt-dlp falls back to clients whose URLs intermittently return
+  `403 Forbidden`, which shows up as *"Could not prepare the preview"*. `src/clip.ts` enables Node as a
+  fallback runtime, so clips still work without Deno, but Node runs that code unsandboxed.
+- Installed by `./setup.sh` into `.tools/` (gitignored, no sudo): cmake, whisper.cpp + the
+  multilingual `small` model (captions), and optionally Demucs (vocal isolation for songs).
+- Optional: [Ollama](https://ollama.com) with a small model (`qwen2.5:3b`) for AI clip suggestions,
+  installed to `~/.local` by `./setup.sh --with-ai`. Without it the editor only offers heatmap picks.
+
+## Setup
+
+```
+./setup.sh [--with-demucs] [--with-ai]
+```
+
+Installs ffmpeg, yt-dlp (with the `yt-dlp-ejs` scripts), Deno and the npm packages, using brew,
+apt, dnf, pacman or pipx/pip — whichever is available, then runs `scripts/setup-captions.sh`
+(whisper.cpp, model, fonts), `scripts/setup-reframe.sh` (face model) and, with the flags, Demucs
+(~1 GB, PyTorch CPU) and `scripts/setup-ai.sh` (Ollama + ~2 GB model). Node 18+ must already be
+installed.
 
 ## Run
 
 ```
-npm install
 npm run dev
 ```
 
 Open http://localhost:3000, paste a video URL, click **Analyze**.
+
+The server listens on `127.0.0.1` only, since every route can start heavy downloads and renders. To
+use it from a phone on the same network, start it with `HOST=0.0.0.0 npm run dev`.
 
 Production build: `npm run build && npm start`.
 
@@ -60,7 +86,8 @@ If YouTube changes this shape, only `src/youtube.ts` (fetching/parsing) and `src
 ```
 
 `heatmap` is empty when the video has no Most Replayed data (new videos, live streams); the UI then
-shows *"No Most Replayed data is available for this video."*
+shows *"No Most Replayed data is available for this video."* with a **Select a range** button that
+opens the trim dialog (first 30s pre-selected), so clips and MP3s still work.
 
 Accepted URL forms: `watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/live/`, `/v/`, or a bare 11-character ID.
 
@@ -85,34 +112,92 @@ and goes straight to the heatmap.
 `GET /api/preview?v=<id>&start=&end=` renders that range at 480p (H.264/AAC) and serves it with
 `res.sendFile`, so the browser gets a normal seekable MP4 with `Accept-Ranges` and `206` responses.
 
-**Open** on a ranked section plays it in a popup using a plain `<video>` element — no YouTube embed.
-Rendering a range takes ~19s the first time; each rendered range is cached on disk (12 most recent,
+**Preview** in the trim dialog seeks the embedded YouTube player to the range and stops at
+its end, so it starts instantly. If YouTube refuses the embed (owner setting, some music on mobile)
+the dialog falls back to this endpoint and plays the range in a plain `<video>` element. Rendering a
+range takes a few seconds the first time; each rendered range is cached on disk (12 most recent,
 removed on exit), so replaying one is instant.
+
+On a phone (server started with `HOST=0.0.0.0`), open the app by LAN hostname, not IP: YouTube
+rejects embeds from bare-IP pages (error 150). Opening `http://192.168.x.x:3000` redirects itself to
+`http://192.168.x.x.nip.io:3000` when that host is reachable — nip.io is public DNS that resolves back
+to the same IP, so this one lookup leaves the machine.
 
 Note: YouTube no longer publishes any muxed format — every format is video-only or audio-only — so
 audio and video have to be merged locally before a `<video>` element can play anything.
 
 ## Clip download
 
-`GET /api/clip?v=<id>&start=<seconds>&end=<seconds>` streams back an MP4 of that range.
+`GET /api/clip?v=<id>&start=<seconds>&end=<seconds>&height=<360…2160>` starts a job and answers
+`{ id, status, stage, progress }`. The page polls `GET /api/jobs/<id>` (showing "<stage> <n>%" on the
+button), then fetches `GET /api/jobs/<id>/file` once as a normal download, so the browser streams it
+to disk instead of holding a full-length video in memory. Finished jobs expire after 30 minutes.
 
-`src/clip.ts` shells out to `yt-dlp` (which uses `ffmpeg`), so both must be on `PATH`; set `YTDLP_BIN`
-to point elsewhere. `--download-sections` makes ffmpeg range-request only the selected window — a 23s
-clip of a 4:42 video transfers ~9 MB rather than the full 42.8 MB.
+- Omit `start`/`end` for the whole video (no cutting at all).
+- `height` picks the best stream at or below it (default 1080); above 1080p YouTube only has
+  VP9/AV1, which is still muxed into MP4.
+- `&format=mp3` gives audio only, converted to MP3 (VBR ~245 kbps), behind the **MP3** button.
 
-Server-load guards, all env-tunable:
+There is no length cap. `CLIP_CONCURRENCY` (2) / `CLIP_QUEUE` (8) stop parallel jobs piling up, and
+yt-dlp retries the intermittent `403` on fresh stream URLs up to three times.
 
-| Setting | Default | Why |
+### Media cache
+
+Full downloads are kept in `data/media/<id>/` (`<height>.mp4`, `audio.m4a`; gitignored) and reused
+by every later clip, MP3, editor session and export of that video. Oldest videos are pruned once the
+cache passes `MEDIA_CACHE_GB` (10). How a clip is made:
+
+| Case | Method | Measured |
 |---|---|---|
-| format cap | `height<=720` | a 4K source is never fetched at 4K |
-| `CLIP_CONCURRENCY` | 2 | caps simultaneous yt-dlp processes |
-| `CLIP_QUEUE` | 8 | excess requests get `429` instead of piling up |
-| `CLIP_MAX_SECONDS` | 180 | bounds any single job |
+| Source cached, any length | ffmpeg stream copy from the cache | 20s clip 0.6s |
+| Not cached, over 60s | download whole video, then stream copy | 3:40 clip 5.4s (was 120s) |
+| Not cached, 60s or less | yt-dlp `--download-sections` (only that window) | 20s at 720p 14.6s |
+| MP3 | cached audio track → `libmp3lame` | 30s 3.8s cold, 0.6s cached |
 
 Cuts are stream-copied, not re-encoded (~1.3s CPU per clip instead of ~41s). The trade is that a cut
 can start at the nearest earlier keyframe; measured drift on a 23.0s request was 12ms.
 
 Downloading YouTube content is against YouTube's Terms of Service.
+
+## Shorts editor
+
+**Edit** in the trim dialog opens `/editor.html?v=<id>&start=&end=`. The editor loads the whole video
+from the media cache (`GET /api/source?v=&height=` job, then `/media/<id>/<height>.mp4`) and draws
+it on a canvas:
+
+- Aspect presets 9:16 (Shorts / Reels / TikTok), 1:1, 4:5 (Instagram feed), 16:9, Original, each
+  with output sizes (1080×1920, 720×1280, …); zoom 1–3×.
+- **Output** view shows the cropped result (drag to pan); **Full frame** shows the whole picture with
+  a draggable crop box.
+- Timeline with the heatmap curve, range handles, playhead, loop; **Snap to cuts** moves the range
+  onto the nearest scene cuts.
+- **Auto reframe** follows the dominant face (MediaPipe, in the page) and turns it into crop
+  keyframes; any manual change clears them.
+- **Export**: `POST /api/export` job — cut, crop (keyframes become piecewise-linear ffmpeg `crop`
+  expressions), scale, captions burned in with the `ass` filter, `libx264 veryfast` + AAC. A 23s
+  1080×1920 clip renders in ~6s on this CPU. (Intel Quick Sync/VAAPI failed to initialise here.)
+
+## Captions
+
+- `GET /api/captions/youtube?v=` — YouTube's own captions via yt-dlp json3 (manual preferred, else
+  auto captions, which carry per-word timings); 404 when a video has none.
+- `POST /api/captions/transcribe` — job: cached audio → optional Demucs vocal isolation → whisper.cpp
+  (`small`, multilingual) with word timestamps. ~2.7× real time on 6 threads; pick the language when
+  you know it (auto-detect with `small` can misjudge short clips).
+- Caption list editor (text, times, split, merge, add, delete), style presets (Classic, Bold Pop,
+  Karaoke, Word by word, Boxed lyrics), font / size / colours / outline / box / position / uppercase /
+  words per line, animations (fade, pop, karaoke, word reveal).
+- One ASS file drives both the live preview (JASSUB, libass in WASM) and the export (ffmpeg libass),
+  with the OFL fonts in `public/fonts/` on both sides, so what you see is what you export. Hindi and
+  Urdu words switch to Hind / Lateef automatically.
+
+## Moments
+
+- `GET /api/scenes?v=&height=&start=&end=` — hard cuts from ffmpeg `scdet` around the range (~0.3s
+  for a 30s window).
+- The Moments panel lists heatmap peaks as quick picks, and with Ollama running, **Suggest clips**
+  sends the transcript plus the heatmap peaks to the local model (`POST /api/moments/ai`) for 15–90s
+  picks with a title and reason (~40–80s per request on CPU).
 
 ## Peak detection
 
@@ -130,22 +215,37 @@ Downloading YouTube content is against YouTube's Terms of Service.
   luminance rises with intensity and the curve stays readable without relying on hue alone.
 - Top regions are shaded and numbered on the graph, matching the ranked list below it.
 - Hover, touch-drag, or focus the graph and scrub with `←` / `→`. The graph is read-only.
-- Each ranked section has **Open** (jumps to that timestamp on YouTube) and **Download**.
-- Download opens a trim dialog: the video embedded via the YouTube IFrame API, a dual-handle range
-  over a mini heatmap, editable `mm:ss` start/end fields, and a Preview that plays just the selection.
-  It opens pre-seeded with that section's range; the clip that downloads is whatever you set.
+- Each ranked section has **Download**, which opens a trim dialog: a dual-handle range over a mini
+  version of the same heatmap curve, editable `mm:ss` start/end fields, quality, **Whole video**, the
+  video embedded via the YouTube IFrame API, **Preview**, **MP3**, **Edit** (opens the editor) and
+  **Download clip**. It opens pre-seeded with that section's range.
+- **Download video** on the video card opens the same dialog with the whole video selected.
 - Skeleton loading state, error card and empty state; responsive from 320px up; honours
   `prefers-reduced-motion`.
 
 ## Layout
 
 ```
-public/        index.html, style.css, app.js
+public/
+  index.html, app.js, style.css     analyzer + trim dialog
+  editor.html, editor.js/.css       shorts editor
+  captions.js/.css                  caption panel, ASS generator, JASSUB preview
+  reframe.js                        MediaPipe face tracking → crop keyframes
+  moments.js/.css                   heatmap / AI picks panel
+  heat.js, time.js, jobs.js         shared page modules
+  fonts/, models/                   OFL fonts, face detector model
 src/
-  server.ts    Express app + all routes + listener
-  youtube.ts   URL parsing, InnerTube requests, heatmap extraction
-  heatmap.ts   peak detection
-  search.ts    autocomplete + yt-dlp search
-  clip.ts      clip download
-  ytdlp.ts     shared yt-dlp binary path
+  server.ts          Express app, routes, static files
+  youtube.ts         URL parsing, InnerTube requests, heatmap extraction
+  heatmap.ts         peak detection
+  search.ts          autocomplete + yt-dlp search
+  jobs.ts            background jobs with progress
+  media.ts           source/audio cache
+  ytdlp.ts, ffmpeg.ts  process runners
+  clip.ts            clip / MP3 / whole-video downloads
+  preview.ts         480p range previews
+  export.ts          editor export renderer
+  captions.ts, whisper.ts, captionRoutes.ts   captions
+  scenes.ts, moments.ts, momentRoutes.ts      scene cuts, AI picks
+scripts/             setup-captions.sh, setup-reframe.sh, setup-ai.sh
 ```

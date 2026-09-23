@@ -1,10 +1,11 @@
 import { rm } from 'node:fs/promises';
 import { downloadClip } from './clip';
+import { keepOnlyIdrSyncSamples } from './keyframes';
 
 const MAX_CACHED = 12;
 
 interface Cached {
-  dir: string;
+  tempDir?: string;
   file: string;
 }
 
@@ -28,7 +29,12 @@ export async function getPreview(videoId: string, startSeconds: number, endSecon
   const pending = inFlight.get(key);
   if (pending) return (await pending).file;
 
-  const job = downloadClip(videoId, start, end, 480).then(({ dir, file }) => ({ dir, file }));
+  const job = downloadClip(videoId, { startSeconds: start, endSeconds: end }, { maxHeight: 480 }).then(async ({ tempDir, file }) => {
+    // Plays in Chrome, which fails seeking to YouTube's non-IDR "sync" samples (see keyframes.ts).
+    // Only this temporary copy is patched.
+    if (tempDir) await keepOnlyIdrSyncSamples(file);
+    return { tempDir, file };
+  });
   inFlight.set(key, job);
 
   try {
@@ -39,7 +45,7 @@ export async function getPreview(videoId: string, startSeconds: number, endSecon
       const oldestKey = cache.keys().next().value as string;
       const oldest = cache.get(oldestKey)!;
       cache.delete(oldestKey);
-      void rm(oldest.dir, { recursive: true, force: true });
+      if (oldest.tempDir) void rm(oldest.tempDir, { recursive: true, force: true });
     }
 
     return entry.file;
@@ -47,18 +53,3 @@ export async function getPreview(videoId: string, startSeconds: number, endSecon
     inFlight.delete(key);
   }
 }
-
-function cleanup(): void {
-  for (const entry of cache.values()) {
-    try {
-      require('node:fs').rmSync(entry.dir, { recursive: true, force: true });
-    } catch {}
-  }
-  cache.clear();
-}
-
-process.on('exit', cleanup);
-process.on('SIGINT', () => {
-  cleanup();
-  process.exit(0);
-});

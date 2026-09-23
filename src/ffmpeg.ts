@@ -1,0 +1,50 @@
+import { spawn } from 'node:child_process';
+import { ClipError } from './ytdlp';
+
+export const FFMPEG = process.env.FFMPEG_BIN ?? 'ffmpeg';
+
+interface RunOptions {
+  // Output duration, used to turn ffmpeg's out_time into a 0..1 fraction.
+  durationSeconds?: number;
+  onProgress?: (fraction: number) => void;
+  onStderr?: (text: string) => void;
+  timeoutMs?: number;
+}
+
+export function runFfmpeg(args: string[], { durationSeconds, onProgress, onStderr, timeoutMs = 3 * 60 * 60_000 }: RunOptions = {}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(FFMPEG, ['-hide_banner', '-nostats', '-progress', 'pipe:1', '-y', ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      if (!onProgress || !durationSeconds) return;
+      const match = String(chunk).match(/out_time_us=(\d+)/g)?.at(-1);
+      if (match) onProgress(Math.min(1, Number(match.slice(12)) / 1e6 / durationSeconds));
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + String(chunk)).slice(-4000);
+      onStderr?.(String(chunk));
+    });
+
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      reject(new ClipError(error.code === 'ENOENT' ? 'ffmpeg was not found. Install it or set FFMPEG_BIN.' : error.message, 503));
+    });
+
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (signal === 'SIGKILL') reject(new ClipError('ffmpeg timed out.', 504));
+      else if (code !== 0) reject(new ClipError(lastError(stderr)));
+      else resolve();
+    });
+  });
+}
+
+function lastError(stderr: string): string {
+  const lines = stderr.trim().split('\n').filter(Boolean);
+  return lines.at(-1)?.trim() || 'ffmpeg failed.';
+}

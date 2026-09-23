@@ -1,45 +1,36 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { MISSING_MESSAGE, YTDLP } from './ytdlp';
+import { runFfmpeg } from './ffmpeg';
+import type { JobControl, JobResult } from './jobs';
+import { ensureAudio, ensureSource, isCached, sourcePath } from './media';
+import { createLimiter, makeTempDir } from './shared';
+import { ClipError, runYtDlp, videoFormat } from './ytdlp';
 
-const MAX_CLIP_SECONDS = Number(process.env.CLIP_MAX_SECONDS ?? 180);
-const MAX_CONCURRENT = Number(process.env.CLIP_CONCURRENCY ?? 2);
-const MAX_QUEUED = Number(process.env.CLIP_QUEUE ?? 8);
-const TIMEOUT_MS = 240_000;
+const MIN_TIMEOUT_MS = 240_000;
+// Past this, downloading the whole video and cutting it locally beats yt-dlp's section download,
+// which reads through the stream in real time (a 3:40 section took 120s; the full video 8s).
+const SECTION_MAX_SECONDS = 60;
 
-let active = 0;
-const waiting: Array<() => void> = [];
+const limit = createLimiter(
+  Number(process.env.CLIP_CONCURRENCY ?? 2),
+  Number(process.env.CLIP_QUEUE ?? 8),
+  'Too many clips are being prepared right now. Try again in a moment.'
+);
 
-async function acquireSlot(): Promise<void> {
-  if (active >= MAX_CONCURRENT) {
-    if (waiting.length >= MAX_QUEUED) {
-      throw new ClipError('Too many clips are being prepared right now. Try again in a moment.', 429);
-    }
-    await new Promise<void>((resolve) => waiting.push(resolve));
-  }
-  active++;
+export interface Range {
+  startSeconds: number;
+  endSeconds: number;
 }
 
-function releaseSlot(): void {
-  active--;
-  waiting.shift()?.();
+interface Span {
+  start: number;
+  end: number;
 }
 
-export class ClipError extends Error {
-  status: number;
-
-  constructor(message: string, status = 502) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export interface Clip {
-  dir: string;
-  file: string;
-  filename: string;
+interface ClipOptions {
+  maxHeight?: number;
+  audioOnly?: boolean;
+  control?: JobControl;
 }
 
 function stamp(seconds: number): string {
@@ -49,97 +40,96 @@ function stamp(seconds: number): string {
   return `${String(m).padStart(2, '0')}m${String(s).padStart(2, '0')}s`;
 }
 
+// A null range means the whole video.
 export async function downloadClip(
   videoId: string,
-  startSeconds: number,
-  endSeconds: number,
-  maxHeight = 720
-): Promise<Clip> {
-  const start = Math.max(0, Math.floor(startSeconds));
-  const end = Math.ceil(endSeconds);
-
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+  range: Range | null,
+  { maxHeight = 1080, audioOnly = false, control }: ClipOptions = {}
+): Promise<JobResult> {
+  const start = range ? Math.max(0, Math.floor(range.startSeconds)) : 0;
+  const end = range ? Math.ceil(range.endSeconds) : 0;
+  if (range && (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)) {
     throw new ClipError('Invalid clip range.', 400);
   }
-  if (end - start > MAX_CLIP_SECONDS) {
-    throw new ClipError(`Clips are limited to ${MAX_CLIP_SECONDS / 60} minutes.`, 400);
-  }
 
-  await acquireSlot();
+  const span = range ? { start, end } : null;
+  const stampPart = span ? `_${stamp(start)}-${stamp(end)}` : '';
+  const filename = audioOnly ? `${videoId}${stampPart}.mp3` : `${videoId}${stampPart}_${maxHeight}p.mp4`;
 
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'yt-clip-'));
+  return limit(async () => {
+    if (audioOnly) return audioClip(videoId, span, filename, control);
 
-  const args = [
-    '--no-playlist',
-    '--no-warnings',
-    '--no-progress',
-    '--download-sections',
-    `*${start}-${end}`,
-    '-f',
-    `bv*[vcodec^=avc1][height<=${maxHeight}]+ba[ext=m4a]/bv*[height<=${maxHeight}]+ba/b[height<=${maxHeight}]/b`,
-    '--merge-output-format',
-    'mp4',
-    '-o',
-    path.join(dir, 'clip.%(ext)s'),
-    `https://www.youtube.com/watch?v=${videoId}`,
-  ];
-
-  const stderr = await new Promise<string>((resolve, reject) => {
-    const child = spawn(YTDLP, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS);
-
-    child.stderr.on('data', (chunk) => {
-      err += String(chunk);
-    });
-
-    child.on('error', (error: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
-      reject(
-        error.code === 'ENOENT' ? new ClipError(MISSING_MESSAGE, 503) : new ClipError(error.message)
-      );
-    });
-
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      if (signal === 'SIGKILL') reject(new ClipError('Clip download timed out.', 504));
-      else if (code !== 0) reject(new ClipError(readableError(err)));
-      else resolve(err);
-    });
-  }).catch(async (error) => {
-    await rm(dir, { recursive: true, force: true });
-    releaseSlot();
-    throw error;
+    const cached = await isCached(sourcePath(videoId, maxHeight));
+    if (!span || cached || end - start > SECTION_MAX_SECONDS) {
+      control?.stage('Downloading video');
+      const source = await ensureSource(videoId, maxHeight, control?.progress);
+      if (!span) return { file: source, filename };
+      return cut(source, span, filename, control);
+    }
+    return sectionClip(videoId, span, maxHeight, filename, control);
   });
-
-  void stderr;
-
-  releaseSlot();
-
-  const produced = (await readdir(dir)).find((name) => name.startsWith('clip.'));
-  if (!produced) {
-    await rm(dir, { recursive: true, force: true });
-    throw new ClipError('yt-dlp produced no output file.');
-  }
-
-  return {
-    dir,
-    file: path.join(dir, produced),
-    filename: `${videoId}_${stamp(start)}-${stamp(end)}${path.extname(produced)}`,
-  };
 }
 
-function readableError(stderr: string): string {
-  const text = stderr.toLowerCase();
-  if (text.includes('sign in to confirm')) {
-    return 'YouTube blocked the download from this network (bot check). This usually means a datacenter IP.';
+async function inTempDir(filename: string, work: (file: string) => Promise<void>): Promise<JobResult> {
+  const tempDir = await makeTempDir('clip');
+  const file = path.join(tempDir, filename);
+  try {
+    await work(file);
+  } catch (error) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
   }
-  if (text.includes('video unavailable') || text.includes('private video')) {
-    return 'That video is unavailable for download.';
+  return { file, filename, tempDir };
+}
+
+function cut(source: string, { start, end }: Span, filename: string, control?: JobControl): Promise<JobResult> {
+  control?.stage('Cutting');
+  // Stream copy takes about a second for any length. The cut starts at the keyframe at or before
+  // `start`, exactly like yt-dlp's own section download.
+  return inTempDir(filename, (file) =>
+    runFfmpeg(['-ss', String(start), '-to', String(end), '-i', source, '-c', 'copy', '-avoid_negative_ts', 'make_zero', file], {
+      durationSeconds: end - start,
+      onProgress: control?.progress,
+    })
+  );
+}
+
+async function audioClip(videoId: string, span: Span | null, filename: string, control?: JobControl): Promise<JobResult> {
+  control?.stage('Downloading audio');
+  const audio = await ensureAudio(videoId, control?.progress);
+  control?.stage('Converting to MP3');
+  return inTempDir(filename, (file) =>
+    runFfmpeg(
+      [...(span ? ['-ss', String(span.start), '-to', String(span.end)] : []), '-i', audio, '-vn', '-c:a', 'libmp3lame', '-q:a', '0', file],
+      { durationSeconds: span ? span.end - span.start : undefined, onProgress: control?.progress }
+    )
+  );
+}
+
+// Short ranges of videos that are not cached yet: only that window is fetched from YouTube.
+async function sectionClip(videoId: string, { start, end }: Span, maxHeight: number, filename: string, control?: JobControl): Promise<JobResult> {
+  control?.stage('Downloading clip');
+  const tempDir = await makeTempDir('clip');
+  try {
+    await runYtDlp(
+      [
+        '--download-sections',
+        `*${start}-${end}`,
+        '-f',
+        videoFormat(maxHeight),
+        '--merge-output-format',
+        'mp4',
+        '-o',
+        path.join(tempDir, 'clip.%(ext)s'),
+        `https://www.youtube.com/watch?v=${videoId}`,
+      ],
+      { timeoutMs: Math.max(MIN_TIMEOUT_MS, (end - start) * 4000), onProgress: control?.progress, streams: 2 }
+    );
+    const produced = (await readdir(tempDir)).find((name) => name.startsWith('clip.'));
+    if (!produced) throw new ClipError('yt-dlp produced no output file.');
+    return { file: path.join(tempDir, produced), filename, tempDir };
+  } catch (error) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
   }
-  if (text.includes('ffmpeg')) {
-    return 'ffmpeg is required for clipping and was not found.';
-  }
-  const line = stderr.split('\n').find((l) => l.trim().startsWith('ERROR:'));
-  return line ? line.replace(/^ERROR:\s*/, '').trim() : 'yt-dlp failed to download the clip.';
 }

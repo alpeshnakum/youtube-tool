@@ -1,4 +1,20 @@
+import { PAD_BOTTOM, PAD_TOP, curve, drawMiniHeat, gradient, heatPoints, ramp } from './heat.js';
+import { formatTime, parseTime } from './time.js';
+import { runJob, saveJobFile } from './jobs.js';
+
 const el = (id) => document.getElementById(id);
+
+// YouTube refuses embeds (error 150) on pages served from a bare IP, e.g. a phone opening
+// http://192.168.x.x:3000. <ip>.nip.io resolves to the same IP, so switch to it when it is reachable.
+if (/^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname)) {
+  const url = new URL(location.href);
+  url.hostname = `${location.hostname}.nip.io`;
+  const probe = new AbortController();
+  setTimeout(() => probe.abort(), 2500);
+  fetch(`${url.origin}/app.js`, { mode: 'no-cors', signal: probe.signal })
+    .then(() => location.replace(url))
+    .catch(() => {});
+}
 
 const form = el('form');
 const urlInput = el('url');
@@ -14,6 +30,7 @@ const thumb = el('thumb');
 const titleEl = el('title');
 const channelEl = el('channel');
 const watchLink = el('watch');
+const downloadVideo = el('download-video');
 const statDuration = el('stat-duration');
 const statViews = el('stat-views');
 const statPeak = el('stat-peak');
@@ -22,6 +39,7 @@ const graphBlock = el('graph-block');
 const peaksBlock = el('peaks-block');
 const peaksEl = el('peaks');
 const emptyEl = el('empty');
+const emptyTrim = el('empty-trim');
 const axisEl = el('axis');
 const canvas = el('chart');
 const chartWrap = el('chart-wrap');
@@ -33,15 +51,6 @@ let hover = -1;
 
 /* ---------- formatting ---------- */
 
-function formatTime(seconds) {
-  const total = Math.max(0, Math.round(seconds));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
-}
-
 function formatViews(n) {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
@@ -49,70 +58,9 @@ function formatViews(n) {
   return String(n);
 }
 
-/* ---------- heat ramp: dark violet -> magenta -> red -> amber ---------- */
-
-const RAMP = [
-  [0.0, [45, 26, 77]],
-  [0.3, [125, 31, 114]],
-  [0.58, [209, 48, 90]],
-  [0.8, [247, 80, 60]],
-  [1.0, [255, 176, 62]],
-];
-
-function ramp(t) {
-  const v = Math.max(0, Math.min(1, t));
-  for (let i = 0; i < RAMP.length - 1; i++) {
-    const [s0, c0] = RAMP[i];
-    const [s1, c1] = RAMP[i + 1];
-    if (v <= s1) {
-      const k = (v - s0) / (s1 - s0);
-      return `rgb(${c0.map((c, j) => Math.round(c + (c1[j] - c) * k)).join(',')})`;
-    }
-  }
-  return `rgb(${RAMP.at(-1)[1].join(',')})`;
-}
-
 /* ---------- chart ---------- */
 
-const PAD_TOP = 14;
-const PAD_BOTTOM = 2;
-
-function layout(width, height) {
-  const usable = height - PAD_TOP - PAD_BOTTOM;
-  return data.heatmap.map((point, i) => {
-    const mid = (point.startSeconds + point.endSeconds) / 2;
-    let x = (mid / data.durationSeconds) * width;
-    if (i === 0) x = 0;
-    if (i === data.heatmap.length - 1) x = width;
-    const t = Math.max(0, Math.min(1, point.intensity));
-    return { x, y: height - PAD_BOTTOM - t * usable, intensity: t };
-  });
-}
-
-function curve(points) {
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i - 1] || points[i];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[i + 2] || p2;
-    ctx.bezierCurveTo(
-      p1.x + (p2.x - p0.x) / 6,
-      p1.y + (p2.y - p0.y) / 6,
-      p2.x - (p3.x - p1.x) / 6,
-      p2.y - (p3.y - p1.y) / 6,
-      p2.x,
-      p2.y
-    );
-  }
-}
-
-function gradient(points, width) {
-  const g = ctx.createLinearGradient(0, 0, width, 0);
-  for (const point of points) {
-    g.addColorStop(Math.max(0, Math.min(1, point.x / width)), ramp(point.intensity));
-  }
-  return g;
-}
+const layout = (width, height) => heatPoints(data.heatmap, data.durationSeconds, width, height);
 
 function xOf(seconds, width) {
   return (seconds / data.durationSeconds) * width;
@@ -162,16 +110,16 @@ function draw() {
   ctx.beginPath();
   ctx.moveTo(0, h);
   ctx.lineTo(points[0].x, points[0].y);
-  curve(points);
+  curve(ctx, points);
   ctx.lineTo(w, h);
   ctx.closePath();
-  ctx.fillStyle = gradient(points, w);
+  ctx.fillStyle = gradient(ctx, points, w);
   ctx.fill();
 
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(points[0].x, points[0].y);
-  curve(points);
+  curve(ctx, points);
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
   ctx.strokeStyle = 'rgba(255,255,255,0.72)';
@@ -294,10 +242,6 @@ function renderPeaks() {
       <span class="peak__bar"><i style="width:${(peak.intensity / best) * 100}%"></i></span>
       <span class="peak__score">${Math.round(peak.intensity * 100)}%</span>
       <span class="peak__actions">
-        <button type="button" class="peak__btn" data-act="open">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M19 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1h5"/></svg>
-          <span>Open</span>
-        </button>
         <button type="button" class="peak__btn peak__btn--dl" data-act="download">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></svg>
           <span>Download</span>
@@ -307,13 +251,10 @@ function renderPeaks() {
     `;
 
     const label = `${formatTime(peak.startSeconds)} to ${formatTime(peak.endSeconds)}`;
-    const openBtn = row.querySelector('[data-act="open"]');
     const dlBtn = row.querySelector('[data-act="download"]');
 
-    openBtn.setAttribute('aria-label', `Open ${label} on YouTube`);
     dlBtn.setAttribute('aria-label', `Download the clip from ${label}`);
 
-    openBtn.addEventListener('click', () => openPreview(peak, i + 1));
     dlBtn.addEventListener('click', () => openTrimmer(peak, i + 1));
 
     li.appendChild(row);
@@ -321,68 +262,7 @@ function renderPeaks() {
   });
 }
 
-/* ---------- preview popup ---------- */
-
-const previewModal = el('preview');
-const previewSub = el('preview-sub');
-const previewVideo = el('preview-video');
-const previewSpin = el('preview-spin');
-const previewError = el('preview-error');
-const previewYt = el('preview-yt');
-
-let previewFocus = null;
-
-function openPreview(peak, rank) {
-  previewFocus = document.activeElement;
-
-  const start = Math.floor(peak.startSeconds);
-  const end = Math.ceil(peak.endSeconds);
-
-  previewSub.textContent = `Section ${rank} · ${formatTime(peak.startSeconds)} – ${formatTime(peak.endSeconds)} · ${data.title}`;
-  previewYt.href = `https://www.youtube.com/watch?v=${data.videoId}&t=${start}s`;
-
-  previewError.hidden = true;
-  previewSpin.hidden = false;
-  previewModal.hidden = false;
-  document.body.style.overflow = 'hidden';
-
-  previewVideo.src = `/api/preview?v=${data.videoId}&start=${start}&end=${end}`;
-  previewVideo.load();
-
-  el('preview-close').focus();
-}
-
-previewVideo.addEventListener('playing', () => {
-  previewSpin.hidden = true;
-});
-
-previewVideo.addEventListener('canplay', () => {
-  previewSpin.hidden = true;
-  previewVideo.play().catch(() => {});
-});
-
-previewVideo.addEventListener('error', () => {
-  if (!previewVideo.getAttribute('src')) return;
-  previewSpin.hidden = true;
-  previewError.textContent = 'Could not prepare this clip. Use "Open on YouTube" instead.';
-  previewError.hidden = false;
-});
-
-function closePreview() {
-  previewVideo.pause();
-  previewVideo.removeAttribute('src');
-  previewVideo.load();
-  previewModal.hidden = true;
-  document.body.style.overflow = '';
-  if (previewFocus && previewFocus.focus) previewFocus.focus();
-}
-
-el('preview-close').addEventListener('click', closePreview);
-previewModal.querySelector('[data-close]').addEventListener('click', closePreview);
-
 /* ---------- trim modal ---------- */
-
-const MAX_CLIP_SECONDS = 180;
 
 const modal = el('trim');
 const trimSub = el('trim-sub');
@@ -399,58 +279,26 @@ const trimLen = el('trim-len');
 const trimTotal = el('trim-total');
 const trimNote = el('trim-note');
 const trimDownload = el('trim-download');
-const playerFallback = el('player-fallback');
-const heatCtx = trimHeat.getContext('2d');
+const trimMp3 = el('trim-mp3');
+const trimQuality = el('trim-quality');
+const trimPreview = el('trim-preview');
+const trimEdit = el('trim-edit');
+const trimVideo = el('trim-video');
+const trimSpin = el('trim-spin');
+const playerHint = el('player-hint');
 
 let range = { start: 0, end: 0 };
-let player = null;
-let playTimer = null;
+let previewStart = 0;
 let lastFocus = null;
-
-function parseTime(text) {
-  const raw = String(text).trim();
-  if (!raw) return NaN;
-  const parts = raw.split(':').map((p) => Number(p));
-  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
-  return parts.reduce((total, n) => total * 60 + n, 0);
-}
-
-function loadYouTubeApi() {
-  if (window.YT && window.YT.Player) return Promise.resolve();
-  if (!loadYouTubeApi.pending) {
-    loadYouTubeApi.pending = new Promise((resolve) => {
-      window.onYouTubeIframeAPIReady = resolve;
-      const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
-      document.head.appendChild(script);
-    });
-  }
-  return loadYouTubeApi.pending;
-}
+let player = null;
+let embedReady = false;
+let embedFailed = false;
+let wantPreview = false;
+let playTimer = null;
+let tapCheck = null;
 
 function drawTrimHeat() {
-  const rect = trimHeat.getBoundingClientRect();
-  if (rect.width < 2 || !data) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  trimHeat.width = Math.round(rect.width * dpr);
-  trimHeat.height = Math.round(rect.height * dpr);
-  heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  heatCtx.clearRect(0, 0, rect.width, rect.height);
-
-  if (data.heatmap.length === 0) {
-    heatCtx.fillStyle = '#17171d';
-    heatCtx.fillRect(0, 0, rect.width, rect.height);
-    return;
-  }
-
-  const step = rect.width / data.heatmap.length;
-  data.heatmap.forEach((point, i) => {
-    const t = Math.max(0, Math.min(1, point.intensity));
-    heatCtx.fillStyle = ramp(t);
-    const h = 6 + t * (rect.height - 8);
-    heatCtx.fillRect(i * step, rect.height - h, Math.ceil(step) + 1, h);
-  });
+  if (data) drawMiniHeat(trimHeat, data.heatmap, data.durationSeconds);
 }
 
 function syncTrimUi({ skipInputs = false } = {}) {
@@ -482,12 +330,11 @@ function syncTrimUi({ skipInputs = false } = {}) {
   const length = range.end - range.start;
   trimLen.textContent = formatTime(length);
 
-  const tooLong = length > MAX_CLIP_SECONDS;
-  trimNote.hidden = !tooLong;
-  if (tooLong) {
-    trimNote.textContent = `Clips are limited to ${MAX_CLIP_SECONDS / 60} minutes. Shorten the selection to download.`;
-  }
-  trimDownload.disabled = tooLong || length < 1;
+  trimNote.hidden = true;
+  trimDownload.disabled = length < 1;
+  trimPreview.disabled = trimDownload.disabled;
+  trimMp3.disabled = trimDownload.disabled;
+  trimEdit.disabled = trimDownload.disabled;
 }
 
 function setRange(which, seconds) {
@@ -545,86 +392,250 @@ for (const [input, which] of [[trimStart, 0], [trimEnd, 1]]) {
   });
 }
 
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (!loadYouTubeApi.pending) {
+    loadYouTubeApi.pending = new Promise((resolve, reject) => {
+      window.onYouTubeIframeAPIReady = resolve;
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.onerror = reject;
+      document.head.appendChild(script);
+      setTimeout(reject, 8000);
+    });
+  }
+  return loadYouTubeApi.pending;
+}
+
 function stopPreview() {
   clearInterval(playTimer);
   playTimer = null;
+  clearTimeout(tapCheck);
+  wantPreview = false;
+  playerHint.hidden = true;
   trimPlay.hidden = true;
-  if (player && player.pauseVideo) player.pauseVideo();
+  if (embedReady) player.pauseVideo();
+  trimVideo.pause();
 }
 
-el('trim-preview').addEventListener('click', () => {
-  if (!player || !player.seekTo) return;
+function resetTrimVideo() {
+  stopPreview();
+  trimSpin.hidden = true;
+  trimVideo.controls = false;
+  trimVideo.removeAttribute('src');
+  trimVideo.load();
+}
+
+function playEmbedPreview() {
+  wantPreview = false;
+  player.unMute();
   player.seekTo(range.start, true);
   player.playVideo();
-  clearInterval(playTimer);
   trimPlay.hidden = false;
+  clearInterval(playTimer);
   playTimer = setInterval(() => {
-    if (!player.getCurrentTime) return;
     const now = player.getCurrentTime();
     trimPlay.style.left = `${(now / (data.durationSeconds || 1)) * 100}%`;
     if (now >= range.end) stopPreview();
   }, 100);
+
+  // Mobile browsers block playback with sound started from outside the iframe. A tap on the
+  // video itself is allowed (and unlocks later previews), so ask for one instead of muting.
+  clearTimeout(tapCheck);
+  tapCheck = setTimeout(() => {
+    const state = player.getPlayerState();
+    if (playTimer && state !== YT.PlayerState.PLAYING && state !== YT.PlayerState.BUFFERING) {
+      playerHint.hidden = false;
+    }
+  }, 1500);
+}
+
+function playServerPreview() {
+  wantPreview = false;
+  previewStart = Math.floor(range.start);
+  trimNote.hidden = true;
+  trimSpin.hidden = false;
+  trimVideo.src = `/api/preview?v=${data.videoId}&start=${previewStart}&end=${Math.ceil(range.end)}`;
+  trimVideo.play().catch(() => {});
+}
+
+// Some videos refuse embedding (owner setting, or music licensing on mobile). The selection is
+// then rendered server-side instead: slower to start, but it always plays.
+function useServerPreview() {
+  const resume = wantPreview || playTimer !== null;
+  stopPreview();
+  embedFailed = true;
+  playerEl().hidden = true;
+  trimVideo.hidden = false;
+  if (resume) playServerPreview();
+}
+
+const playerEl = () => el('player');
+
+trimPreview.addEventListener('click', () => {
+  if (embedFailed) playServerPreview();
+  else if (embedReady) playEmbedPreview();
+  else wantPreview = true;
 });
 
-async function openTrimmer(peak, rank) {
+trimVideo.addEventListener('canplay', () => {
+  trimSpin.hidden = true;
+  trimVideo.controls = true;
+});
+
+trimVideo.addEventListener('playing', () => {
+  trimPlay.hidden = false;
+});
+
+trimVideo.addEventListener('timeupdate', () => {
+  const now = previewStart + trimVideo.currentTime;
+  trimPlay.style.left = `${(now / (data.durationSeconds || 1)) * 100}%`;
+});
+
+trimVideo.addEventListener('ended', () => {
+  trimPlay.hidden = true;
+});
+
+trimVideo.addEventListener('error', () => {
+  if (!trimVideo.getAttribute('src')) return;
+  trimSpin.hidden = true;
+  trimPlay.hidden = true;
+  trimNote.textContent = 'Could not prepare the preview. Try again, or download the clip.';
+  trimNote.hidden = false;
+});
+
+async function loadEmbed() {
+  embedReady = false;
+  embedFailed = false;
+  playerEl().hidden = false;
+  trimVideo.hidden = true;
+
+  try {
+    await loadYouTubeApi();
+  } catch {
+    useServerPreview();
+    return;
+  }
+
+  if (player) {
+    if (!player.cueVideoById) return;
+    player.cueVideoById({ videoId: data.videoId, startSeconds: range.start });
+    embedReady = true;
+    return;
+  }
+
+  player = new YT.Player('player', {
+    videoId: data.videoId,
+    playerVars: {
+      playsinline: 1,
+      rel: 0,
+      iv_load_policy: 3,
+      // YouTube's touch controls add oversized buttons, a share button and a suggestions row that
+      // no parameter removes; the dialog's own range and Preview already cover what is needed.
+      controls: matchMedia('(pointer: coarse)').matches ? 0 : 1,
+      start: range.start,
+      origin: location.origin,
+    },
+    events: {
+      onReady: () => {
+        embedReady = true;
+        if (wantPreview) playEmbedPreview();
+      },
+      onStateChange: (event) => {
+        if (event.data === YT.PlayerState.PLAYING) playerHint.hidden = true;
+      },
+      onError: useServerPreview,
+    },
+  });
+}
+
+let lockedScrollY = 0;
+
+// overflow:hidden alone does not stop iOS Safari from scrolling the page behind a modal,
+// so the body is pinned in place and the scroll position restored on unlock.
+function lockScroll() {
+  lockedScrollY = window.scrollY;
+  const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+  Object.assign(document.body.style, {
+    position: 'fixed',
+    top: `-${lockedScrollY}px`,
+    left: '0',
+    right: '0',
+    overflow: 'hidden',
+    paddingRight: `${scrollbar}px`,
+  });
+}
+
+function unlockScroll() {
+  for (const prop of ['position', 'top', 'left', 'right', 'overflow', 'paddingRight']) {
+    document.body.style[prop] = '';
+  }
+  window.scrollTo({ top: lockedScrollY, behavior: 'instant' });
+}
+
+function openTrimmer(peak, rank) {
   lastFocus = document.activeElement;
   range = { start: Math.floor(peak.startSeconds), end: Math.ceil(peak.endSeconds) };
 
-  trimSub.textContent = `Section ${rank} of ${data.title}`;
+  trimSub.textContent = rank ? `Section ${rank} of ${data.title}` : data.title;
   trimTotal.textContent = formatTime(data.durationSeconds);
+  lockScroll();
   modal.hidden = false;
-  document.body.style.overflow = 'hidden';
 
   syncTrimUi();
   requestAnimationFrame(drawTrimHeat);
 
-  handles[0].focus();
+  resetTrimVideo();
+  trimVideo.poster = `https://i.ytimg.com/vi/${data.videoId}/hqdefault.jpg`;
+  loadEmbed();
 
-  try {
-    await loadYouTubeApi();
-    if (player && player.loadVideoById) {
-      player.cueVideoById({ videoId: data.videoId, startSeconds: range.start });
-    } else {
-      player = new window.YT.Player('player', {
-        videoId: data.videoId,
-        playerVars: { rel: 0, modestbranding: 1, start: Math.floor(range.start) },
-        events: {
-          onError: () => {
-            playerFallback.hidden = false;
-          },
-        },
-      });
-    }
-  } catch {
-    playerFallback.hidden = false;
-  }
+  handles[0].focus();
 }
 
 function closeTrimmer() {
-  stopPreview();
+  resetTrimVideo();
   modal.hidden = true;
-  document.body.style.overflow = '';
-  if (lastFocus && lastFocus.focus) lastFocus.focus();
+  unlockScroll();
+  if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
 }
 
 el('trim-close').addEventListener('click', closeTrimmer);
+downloadVideo.addEventListener('click', () =>
+  openTrimmer({ startSeconds: 0, endSeconds: data.durationSeconds })
+);
+el('trim-all').addEventListener('click', () => {
+  range = { start: 0, end: data.durationSeconds };
+  syncTrimUi();
+});
+emptyTrim.addEventListener('click', () =>
+  openTrimmer({ startSeconds: 0, endSeconds: Math.min(30, data.durationSeconds) })
+);
 modal.querySelector('[data-close]').addEventListener('click', closeTrimmer);
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  if (!modal.hidden) closeTrimmer();
-  else if (!previewModal.hidden) closePreview();
+  if (event.key === 'Escape' && !modal.hidden) closeTrimmer();
 });
 
 trimDownload.addEventListener('click', () => {
   stopPreview();
-  downloadClip({ startSeconds: range.start, endSeconds: range.end }, trimDownload);
+  downloadClip({ startSeconds: range.start, endSeconds: range.end }, trimDownload, 'mp4');
+});
+
+trimEdit.addEventListener('click', () => {
+  stopPreview();
+  const params = new URLSearchParams({ v: data.videoId, start: String(range.start), end: String(range.end) });
+  location.href = `/editor.html?${params}`;
+});
+
+trimMp3.addEventListener('click', () => {
+  stopPreview();
+  downloadClip({ startSeconds: range.start, endSeconds: range.end }, trimMp3, 'mp3');
 });
 
 window.addEventListener('resize', () => {
   if (!modal.hidden) drawTrimHeat();
 });
 
-async function downloadClip(peak, button) {
+async function downloadClip(peak, button, format) {
   if (button.classList.contains('is-busy')) return;
 
   const labelEl = button.querySelector('span');
@@ -633,29 +644,19 @@ async function downloadClip(peak, button) {
   button.disabled = true;
   labelEl.textContent = 'Preparing';
 
-  const url =
-    `/api/clip?v=${data.videoId}` +
-    `&start=${Math.floor(peak.startSeconds)}&end=${Math.ceil(peak.endSeconds)}`;
+  const params = new URLSearchParams({ v: data.videoId, format, height: trimQuality.value });
+  const whole = peak.startSeconds <= 0 && peak.endSeconds >= data.durationSeconds;
+  if (!whole) {
+    params.set('start', String(Math.floor(peak.startSeconds)));
+    params.set('end', String(Math.ceil(peak.endSeconds)));
+  }
 
   try {
-    const response = await fetch(url);
+    const job = await runJob(`/api/clip?${params}`, (state) => {
+      labelEl.textContent = `${state.stage} ${Math.round(state.progress * 100)}%`;
+    });
 
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || 'Clip download failed.');
-    }
-
-    const blob = await response.blob();
-    const name =
-      (response.headers.get('content-disposition') || '').match(/filename="(.+?)"/)?.[1] ||
-      `${data.videoId}.mp4`;
-
-    const href = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = href;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(href);
+    saveJobFile(job);
 
     labelEl.textContent = 'Saved';
     setTimeout(() => {
@@ -730,6 +731,8 @@ function render() {
   graphBlock.hidden = !hasHeatmap;
   peaksBlock.hidden = !hasHeatmap;
   emptyEl.hidden = hasHeatmap;
+  emptyTrim.hidden = data.isLive || !data.durationSeconds;
+  downloadVideo.hidden = emptyTrim.hidden;
 
   if (hasHeatmap) {
     const top = data.heatmap.reduce((a, b) => (b.intensity > a.intensity ? b : a));
@@ -1010,3 +1013,7 @@ clearBtn.addEventListener('click', () => {
 for (const chip of document.querySelectorAll('.chip')) {
   chip.addEventListener('click', () => analyze(`https://www.youtube.com/watch?v=${chip.dataset.id}`));
 }
+
+// The editor links back here with ?v= so the analysis reopens where the user left it.
+const linkedVideo = new URLSearchParams(location.search).get('v');
+if (linkedVideo) analyze(`https://www.youtube.com/watch?v=${linkedVideo}`);

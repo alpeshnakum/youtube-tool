@@ -1,0 +1,145 @@
+# Shorts Studio — Progress
+
+Turning the Most Replayed heatmap analyzer into a local "long YouTube video → ready-to-post short"
+studio, in the spirit of Opus Clip / Wayin / Vmaker: full downloads, reframing to vertical and square
+formats, timed animated captions, export. Local, single-user, free tools only — no paid APIs, no
+accounts, nothing leaves the machine except the YouTube traffic itself (and one nip.io DNS lookup when
+a phone opens the app by LAN IP).
+
+**Legend:** ✅ done · 🔄 in progress · ⬜ not started · ❌ dropped (with reason)
+
+---
+
+## Machine
+
+Intel i7 (12 threads), 14 GB RAM (~5 GB free in normal use), Intel UHD 630, no NVIDIA GPU, ~65 GB free
+disk. Everything below is sized for CPU-only work.
+
+## Decisions (assumed defaults — flag if wrong)
+
+| Decision | Choice | Why |
+|---|---|---|
+| Frontend | Plain HTML + ES modules, **no build step**; the editor is its own page (`public/editor.*`) | Existing app is vanilla; keeps the diff reviewable. Svelte was recommended for the editor — switch if the editor outgrows this. |
+| Media storage | Full source videos cached under `data/media/<videoId>/` (gitignored), pruned oldest-first past `MEDIA_CACHE_GB` (10) | The editor needs a local file for frame-accurate crop preview and export; long clips cut from it in ~1s. |
+| Long jobs | In-process job map with progress polling (`/api/jobs/:id`) | Single user, local; no queue daemon needed. |
+| Video encoder | `libx264 -preset veryfast` | `h264_qsv` fails here (`MFX session -9`) and VAAPI cannot open `/dev/dri` — likely a missing Intel media driver. x264 renders 10s of 1080×1920 in 1.9s, fast enough. |
+| Captions source | YouTube captions (json3, word timings for auto captions) + **whisper.cpp** for videos without them | Free, offline. whisper.cpp needs no Python. |
+| Lyrics over music | **Demucs** vocal separation before whisper — optional install | Big (PyTorch CPU); only worth it for songs. |
+| Caption rendering | ASS subtitles, one file for preview and export: **JASSUB** (libass in WASM) in the browser, ffmpeg `subtitles` filter on export | Preview matches the export exactly; animations (karaoke, pop, fade) come from ASS tags. |
+| Fonts | OFL fonts bundled in `public/fonts/`, passed to libass via `fontsdir` | Same glyphs in preview and export. |
+| Auto reframe | MediaPipe Face Detector (tasks-vision, WASM) in the browser → crop keyframes → piecewise-linear `crop` x/y expressions in ffmpeg | Runs on CPU in the page; no server model. |
+| Scene cuts | ffmpeg `scdet` | No PySceneDetect/Python needed. |
+| AI moment picks | Ollama + small local model — optional install, feature hidden when Ollama is not running | Last priority; heatmap already covers most of it. |
+
+---
+
+## Phase 0 — Analysis — ✅ DONE 2026-09-23
+
+- ✅ Target products reviewed (Opus Clip, Wayin, Vmaker shorts makers): download → find moments → reframe → captions → export
+- ✅ Free/local tool per feature chosen (table above); hardware checked
+- ✅ ffmpeg capabilities checked: libass, libx264, scdet, sendcmd present; QSV/VAAPI unusable
+
+## Phase 1 — Downloads without limits — ✅ DONE 2026-09-23
+
+- ✅ 3-minute cap removed (server `CLIP_MAX_SECONDS` and page `MAX_CLIP_SECONDS`)
+- ✅ yt-dlp timeout scales with length (4s per second, min 4 min; 3h for a whole video)
+- ✅ Whole-video download (`start`/`end` omitted) — **Download video** on the video card, **Whole video** in the dialog
+- ✅ Quality picker 4K / 1440p / 1080p / 720p / 480p / 360p (`height`, best stream at or below it)
+- ✅ MP3 for any range or the whole video
+- ✅ Two-step download (prepare, then stream to disk once) — no in-memory blobs; moved onto jobs in Phase 2
+- ✅ Verified: 3:40 clip at 360p, full video 720p (8s), full MP3 (7s), bad quality → 400, second fetch → 404
+
+## Phase 2 — Fast long clips — ✅ DONE 2026-09-23
+
+- ✅ Shared runners: `src/ytdlp.ts` (`runYtDlp` with progress, retries intermittent 403 up to 3×), `src/ffmpeg.ts` (`runFfmpeg` with `-progress`), `src/jobs.ts` (job map, 30-min expiry), `src/media.ts` (source/audio cache)
+- ✅ Source cache: full video per quality in `data/media/<id>/<height>.mp4`, audio in `audio.m4a`, deduped in-flight, served at `/media/...`
+- ✅ Clips over 60s, or any clip whose source is cached, are stream-copied from the cache; shorter uncached clips still use yt-dlp sections
+- ✅ MP3 always cut from the cached audio track
+- ✅ Cache pruned oldest-first past `MEDIA_CACHE_GB` (10), never the video in use
+- ✅ Downloads are jobs: `GET /api/clip` → `{id}`, page polls `/api/jobs/:id` and shows "<stage> <n>%" on the button, then `/api/jobs/:id/file`
+- ✅ Shared page modules: `public/heat.js` (heatmap curve), `public/time.js`, `public/jobs.js`; `app.js` is now an ES module; `/?v=<id>` reopens an analysis
+- ✅ Verified: 3:40 clip at 360p **120s → 5.4s** (cold cache), 20s clip from cache 0.6s, uncached 20s clip at 720p via sections 14.6s, 30s MP3 3.8s cold / 0.6s cached; a transient 403 on the audio download reproduced and retried fine
+
+## Parallel build (2026-09-23)
+
+Phases 3–5 are built by three agents in parallel, each owning its own files:
+
+| Owner | Files | Interface |
+|---|---|---|
+| Editor | `public/editor.{html,css,js}`, Edit button in `index.html`/`app.js` | imports the two modules below |
+| Captions | `src/captionRoutes.ts`, `src/captions.ts`, `public/captions.{js,css}`, `public/fonts/`, `scripts/setup-captions.sh`, `.tools/` | `mountCaptions({panel, overlay, video, videoId, getRange, getOutput, isOutputView})` → `{sync, assForExport, getSegments}` |
+| Moments | `src/momentRoutes.ts`, `src/scenes.ts`, `src/moments.ts`, `public/reframe.js`, `public/moments.{js,css}`, `public/models/`, `scripts/setup-{reframe,ai}.sh` | `autoReframe({src, start, end, crop, onProgress, signal})` → keyframes; `mountMoments({panel, videoId, duration, getTranscript, setRange})`; `GET /api/scenes` |
+
+Server-side glue done up front so nobody edits the same file: `POST /api/export` (`src/export.ts`: cut + crop/keyframes + scale + ASS burn-in, x264), `GET /api/source`, empty mounted routers, `/vendor/jassub` and `/vendor/mediapipe` static routes, `jassub` + `@mediapipe/tasks-vision` installed.
+Verified before handing off: 23s 9:16 export at 1080×1920 in 5.7s; keyframed (moving crop) export 720×1280; bad range → 400.
+
+## Phase 3 — Editor — ✅ DONE 2026-09-23
+
+- ✅ `public/editor.{html,css,js}`, opened from the trim dialog's **Edit** button (green; mobile footer is Preview · MP3 · Edit, then Download clip)
+- ✅ Source loading with progress, quality select (reloads, keeps time), "Try again" on failure
+- ✅ Aspect presets 9:16 / 1:1 / 4:5 / 16:9 / Original with output sizes; zoom 1–3×; Center
+- ✅ Output view (drag pans the picture) and Full-frame view (dimmed outside, draggable crop box, thirds guides)
+- ✅ Timeline: mini heatmap, handles (drag + arrows), playhead, click to seek, Start/End/Length fields, play/pause (space), loop
+- ✅ Snap to cuts, Auto reframe (progress, Cancel; manual changes or moving the start clear keyframes, with a note), captions and moments panels mounted
+- ✅ Export in the header; sidebar summary (size, length, crop px, reframe, >2× upscale warning)
+- ✅ Verified (headless Chrome, real input): presets, drags, handles, loop, snap moved start/end onto real cuts (72.99s / 96.39s), moments pick set the range, caption overlay aligned; 10s 9:16 export with keyframes → 1080×1920, 10.05s, h264+aac; layouts 1440×900, 1280×720, 390px
+- ⬜ Real face auto reframe inside the editor (failed in the editor agent's headless run with a decode error — retest), captions burned in via the editor, sound, real touch
+
+## Phase 4 — Captions — ✅ DONE 2026-09-23
+
+- ✅ `scripts/setup-captions.sh [--with-demucs]` (no sudo): cmake 3.31.6 tarball, whisper.cpp CPU build, `ggml-small` model, Python 3.12 venv via `uv` with torch 2.5.1 CPU + demucs 4.0.1 — `.tools/` 1.5 GB, ~3 min
+- ✅ `GET /api/captions/status`, `GET /api/captions/youtube` (json3; manual preferred, else auto with word timings; 404 when none), `POST /api/captions/transcribe` (job: audio → optional Demucs vocals → whisper.cpp word timestamps, 6 threads)
+- ✅ Caption panel: YouTube captions / Transcribe (language, "isolate vocals" when Demucs is present), list editor (text, times, split at playhead, merge, delete, add, click to seek)
+- ✅ Styles: Classic, Bold Pop, Karaoke, Word by word, Boxed lyrics; font, size, colours, outline, box, position/offset, uppercase, max words per line (re-chunks on word timings); animations none / fade / pop / karaoke / word reveal
+- ✅ Fonts (OFL, 2.4 MB): Inter, Montserrat, Poppins, Bebas Neue, Anton + Hind (Hindi) and Lateef (Urdu); Hindi/Urdu words switch to those fonts so preview and export agree
+- ✅ One ASS generator for preview (JASSUB, served by `captionRoutes.ts` at `/vendor/jassub-esm/` with bare imports rewritten) and export
+- ✅ Export burns captions with the `ass` filter — `subtitles` used libass's simple shaper and broke Devanagari conjuncts and Urdu joining
+- ✅ Verified: YouTube captions on a talk (229 lines), English/Hindi auto captions with word timings, a music video, 404 for a video without captions; whisper 30s English → 91 timed words in ~17s (whisper alone 2.7× real time); song with Demucs 52s for 30s, correct language; burned-in frames checked for Karaoke 1080×1920, Word by word 720×1280, Boxed; JASSUB preview in the editor incl. mixed English/Hindi/Urdu
+- Note: auto language detection with `small` misjudged one English clip (picked Welsh) — pick the language when known
+- ⬜ Burn-in from the editor UI, complex-script export after the `ass` switch, Pop/Fade in an export; fonts for other scripts (Bengali, Tamil, CJK…) not bundled
+
+## Phase 5 — Moments and auto reframe — ✅ DONE 2026-09-23
+
+- ✅ Scene cuts: `GET /api/scenes` — ffmpeg `scdet` (threshold 7, 160px wide) on the cached source, window ±10s, cuts merged within 0.25s, cached per window
+- ✅ Auto reframe: `public/reframe.js` — MediaPipe face detector (`public/models/blaze_face_short_range.tflite`, 230 KB) on its own offscreen video, sample every 0.5s, dominant face with continuity, dead-zone + easing, ≤2 keyframes/s (0.5s sampling), abortable; frames Chrome can't decode count as "no face"
+- ✅ AI picks: `GET /api/moments/status`, `POST /api/moments/ai` → Ollama chat (JSON), picks validated/clamped to 15–90s, overlaps dropped; heatmap peaks passed in as audience signal
+- ✅ Moments panel: `public/moments.js` — AI "Suggest clips" (when Ollama is up) + heatmap quick picks; click → `setRange`
+- ✅ Installs run: face model; Ollama 0.34.3 in `~/.local` (98 MB, no sudo); `qwen2.5:3b` (1.8 GB)
+- ✅ Verified: scene cuts 0.3s for a 30s window, 1.7s whole video, 214 cuts, 30 cut pairs eyeballed; reframe 1.4–2.1s per 30s range, face inside crop in 49/50 sampled frames; AI picks 36–77s per request on CPU, 5 valid picks on a synthetic spoken transcript; mock-server edge cases; Ollama down → `available:false` + 503
+- ⬜ Inside the real editor page (editor agent still running); export following reframe keyframes end to end
+- Note: reframe needs a visible tab — Chrome won't decode video in a hidden one
+
+## Review fixes (2026-09-23)
+
+A read-only review agent audited everything; server-side findings fixed here, editor ones handed to the integration agent.
+
+- ✅ **Critical:** reframed exports over ~48s failed (`Missing ')' or too many args`) — the keyframe `if()` chain nested one level per keyframe and ffmpeg caps nesting near 100. Now a balanced tree (depth log₂n), filter passed via `-filter_script:v` (no 128 KB argv limit), ≤5000 sorted keyframes, even output sizes required. Verified: 80s export with 150 keyframes → 720×1280, 80.04s, 11.7s
+- ✅ Cache pruning is least-recently-*used*: cache hits and `/media` requests bump mtime (throttled 60s); videos used in the last 10 min are never pruned
+- ✅ Shared in-flight downloads report progress to every waiter (editor opened while a clip downloads the same source)
+- ✅ Timeouts kill the whole process group (yt-dlp's own ffmpeg child); whisper/Demucs got timeouts (≥10 min, 20× range length)
+- ✅ Limits on heavy work: 2 full downloads, 1 export, 1 transcription at a time (extra requests queue, then 429); preview ranges capped at 10 min
+- ✅ Server binds `127.0.0.1` by default; `HOST=0.0.0.0` for LAN/phone use
+- ✅ All scratch files under `data/tmp`, wiped on start (was `/tmp`, leaked across dev restarts)
+- ✅ A failed/aborted file download no longer discards the finished job
+- ✅ Prototype-key lookup in `/vendor/jassub-cjs/:name` → 404 instead of 500
+- ✅ Cleanup: `src/shared.ts` (HEIGHTS, `isVideoId`, `exists`, temp dirs, limiter) replaces copies in 6 files; `ClipError` re-export shim and duplicate `Clip` type removed; unused `errorStatus` removed; `scenes.ts` uses `runFfmpeg` (new `onStderr` option); `setup-captions.sh` uses brew cmake on macOS
+- ✅ **Seek failures in Chrome** (found by the integration agent — the real cause of the editor's "Could not play the video file" and failed auto reframe): YouTube's H.264 MP4s list non-IDR I-frames as sync samples (`stss` 165 entries, only 53 IDR). Chrome restarts decoding at one after a seek, then a P-frame references a picture from before it → `PIPELINE_ERROR_DECODE`. 26/281 one-second seeks failed at 360p, 23/281 at 1080p; remuxing doesn't help.
+  - `src/keyframes.ts` builds an IDR-only `stss` (NAL types read from the sample data via stsz/stsc/stco; leftover bytes become a `free` box so no offset moves).
+  - First version rewrote cached sources in place → seeks 0/281 failures, but ffmpeg stream-copy cuts then started at the previous *IDR* (23s range → 26.6s).
+  - Final: sources on disk stay original; `/media` is served by `serveMedia` (Range-aware) which splices the patched `stss` into the bytes on the way out; only `/api/preview` temp copies are patched in place. Verified: disk 165 / served 53 entries, 330 bytes differ, split-range request consistent, served file decodes with 0 errors, path traversal 404, 73–96 cut back to 23.12s in 0.6s
+- ✅ Editor: running auto reframe is cancelled by any range/zoom/format/centre/drag change; `loadedmetadata` guarded by load token
+- ✅ `moments.js` takes the editor's peaks instead of re-fetching `/api/heatmap` (a second YouTube scrape per editor load)
+- Kept: server preview playhead can run up to one keyframe early (stream-copy start) — fallback path only
+
+## Phase 6 — Setup, docs and end-to-end — ✅ DONE 2026-09-23
+
+- ✅ `setup.sh [--with-demucs] [--with-ai]` runs `scripts/setup-captions.sh`, `scripts/setup-reframe.sh`, and `scripts/setup-ai.sh` with the flag
+- ✅ README: editor, captions, moments, media cache, job-based downloads, setup flags, `HOST`, layout
+- ✅ End to end (integration agent, headless Chrome with real input):
+  - Face reframe in the editor at 360p and 1080p: exported crop matches keyframes within 0.003 of frame width at 10 sample times; crop really follows faces (a face at x=0.106 a centred crop would have cut). Cost: ~3.4s per 30s at 360p, ~18s at 1080p
+  - Captions burned in from the editor: Karaoke (4 times) and Word by word (3 times) match the preview in placement, font and colour; Hindi shaped correctly, Urdu joined RTL; ♪ now falls back to Inter (Anton lacks it)
+  - Home → section Download → trim → **Edit** (73–96) → export 1080×1920, 23.06s, h264+aac; trim Preview plays; clip, MP3, whole video (3.5s from cache), 720p section clip all download
+  - Editor audio unmuted, export audio −11.4 dB mean
+  - "Loading video…" only happens in background tabs (Chrome defers media); loads within 3s of the tab showing — no change needed
+- ✅ Re-scan against the on-the-fly `/media` patch (fresh downloads): 0/281 one-second seeks fail at 360p and 1080p (disk still has 164/165 entries); auto reframe in the editor 4.1s per 30s range incl. the 210–240s stretch that used to fail; trim Preview via embed plays, forced `/api/preview` fallback plays 23.10s unmuted and seeks 0/40 failures over 200–240s (fallback takes ~20s to start when the 480p source isn't cached)
+- ⬜ Real touch input on a phone

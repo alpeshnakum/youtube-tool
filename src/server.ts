@@ -1,15 +1,24 @@
 import path from 'node:path';
-import { rm } from 'node:fs/promises';
 import express from 'express';
 import { extractVideoId, fetchHeatmap } from './youtube';
 import { findPeaks } from './heatmap';
-import { ClipError, downloadClip } from './clip';
+import { downloadClip } from './clip';
+import { discardJob, getJob, publicJob, startJob } from './jobs';
+import { ensureSource, serveMedia } from './media';
+import { HEIGHTS, isVideoId, resetTempRoot } from './shared';
+import { ClipError } from './ytdlp';
+import { type ExportRequest, renderExport, validateExport } from './export';
+import { router as captionRoutes } from './captionRoutes';
+import { router as momentRoutes } from './momentRoutes';
 import { fetchSuggestions, searchVideos } from './search';
 import { getPreview } from './preview';
 
 const app = express();
+const PREVIEW_MAX_SECONDS = 600;
 
 app.use(express.static(path.resolve(process.cwd(), 'public')));
+app.use(express.json({ limit: '5mb' }));
+app.use('/vendor/mediapipe', express.static(path.resolve(process.cwd(), 'node_modules/@mediapipe/tasks-vision')));
 
 app.get('/api/heatmap', async (req, res) => {
   const videoId = extractVideoId(String(req.query.url ?? ''));
@@ -45,11 +54,13 @@ app.get('/api/search', async (req, res) => {
 });
 
 app.get('/api/preview', async (req, res) => {
-  const videoId = String(req.query.v ?? '');
+  const videoId = req.query.v;
   const start = Number(req.query.start);
   const end = Number(req.query.end);
 
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+  // Only the fallback when YouTube refuses the embed; whole-video "previews" would copy the full
+  // source into the preview cache.
+  if (!isVideoId(videoId) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > PREVIEW_MAX_SECONDS) {
     res.status(400).json({ error: 'Invalid preview request.' });
     return;
   }
@@ -64,32 +75,99 @@ app.get('/api/preview', async (req, res) => {
 });
 
 app.get('/api/clip', async (req, res) => {
-  const videoId = String(req.query.v ?? '');
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+  const videoId = req.query.v;
+  if (!isVideoId(videoId)) {
     res.status(400).json({ error: 'Invalid video id.' });
     return;
   }
 
+  const full = req.query.start === undefined && req.query.end === undefined;
   const start = Number(req.query.start);
   const end = Number(req.query.end);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+  if (!full && (!Number.isFinite(start) || !Number.isFinite(end))) {
     res.status(400).json({ error: 'Invalid clip range.' });
     return;
   }
 
-  try {
-    const clip = await downloadClip(videoId, start, end);
-    res.download(clip.file, clip.filename, () => {
-      void rm(clip.dir, { recursive: true, force: true });
-    });
-  } catch (error) {
-    const status = error instanceof ClipError ? error.status : 502;
-    res.status(status).json({ error: error instanceof Error ? error.message : 'Clip download failed.' });
+  const height = Number(req.query.height ?? 1080);
+  if (!HEIGHTS.includes(height)) {
+    res.status(400).json({ error: 'Invalid quality.' });
+    return;
   }
+
+  const range = full ? null : { startSeconds: start, endSeconds: end };
+  const job = startJob((control) =>
+    downloadClip(videoId, range, { maxHeight: height, audioOnly: req.query.format === 'mp3', control })
+  );
+  res.status(202).json(publicJob(job));
+});
+
+// Long work runs as a job the page polls; the finished file is then fetched once as a normal
+// download, so the browser streams it to disk instead of holding it in memory.
+app.get('/api/jobs/:id', (req, res) => {
+  const job = getJob(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'That job has expired. Start it again.' });
+    return;
+  }
+  res.json(publicJob(job));
+});
+
+app.get('/api/jobs/:id/file', (req, res) => {
+  const job = getJob(req.params.id);
+  if (!job?.result) {
+    res.status(404).json({ error: job ? 'That file is not ready yet.' : 'That download has expired. Prepare it again.' });
+    return;
+  }
+  res.download(job.result.file, job.result.filename, (error) => {
+    if (!error) discardJob(req.params.id);
+  });
+});
+
+app.use('/media', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  serveMedia(req, res).catch(next);
+});
+
+// The editor plays and exports from a local copy of the whole video.
+app.get('/api/source', (req, res) => {
+  const videoId = req.query.v;
+  const height = Number(req.query.height ?? 1080);
+  if (!isVideoId(videoId) || !HEIGHTS.includes(height)) {
+    res.status(400).json({ error: 'Invalid source request.' });
+    return;
+  }
+  const job = startJob(async (control) => {
+    control.stage('Downloading video');
+    const file = await ensureSource(videoId, height, control.progress);
+    return { file, filename: `${videoId}_${height}p.mp4` };
+  });
+  res.status(202).json(publicJob(job));
+});
+
+app.use(captionRoutes);
+app.use(momentRoutes);
+
+app.post('/api/export', (req, res) => {
+  let request: ExportRequest;
+  try {
+    request = validateExport(req.body ?? {});
+  } catch (error) {
+    const status = error instanceof ClipError ? error.status : 400;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Invalid export.' });
+    return;
+  }
+  const job = startJob((control) => renderExport(request, control));
+  res.status(202).json(publicJob(job));
 });
 
 const port = Number(process.env.PORT ?? 3000);
+// Localhost by default: every route can start heavy downloads and renders. HOST=0.0.0.0 opens it
+// to phones and other devices on the LAN.
+const host = process.env.HOST ?? '127.0.0.1';
 
-app.listen(port, () => {
-  console.log(`YouTube Heatmap Analyzer running on http://localhost:${port}`);
+resetTempRoot().then(() => {
+  app.listen(port, host, () => {
+    console.log(`YouTube Heatmap Analyzer running on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+  });
 });
