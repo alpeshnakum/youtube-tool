@@ -6,7 +6,7 @@ import type { JobControl, JobResult } from './jobs';
 import { ensureSource, isCached, sourcePath } from './media';
 import { ollamaJson, ollamaStatus } from './moments';
 import { findCuts } from './scenes';
-import { HEIGHTS, isVideoId, makeTempDir } from './shared';
+import { HEIGHTS, MAX_CLIP, MIN_CLIP, isVideoId, makeTempDir } from './shared';
 import { type Chapter, type Signal, type Signals, collectSignals } from './signals';
 import { transcribe } from './whisper';
 import { fetchHeatmap } from './youtube';
@@ -34,8 +34,6 @@ export interface FoundPick {
   signals: string[];
 }
 
-const MIN_CLIP = 15;
-const MAX_CLIP = 60;
 const LENGTHS = [20, 30, 45, 60];
 const CANDIDATES = 10;
 const SNAP = 2;

@@ -1,10 +1,9 @@
+import { MAX_CLIP, MIN_CLIP } from './shared';
 import { ClipError } from './ytdlp';
 
 const OLLAMA_URL = (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
 export const OLLAMA_MODEL = process.env.OLLAMA_MODEL ?? 'qwen2.5:3b';
 
-const MIN_CLIP = 15;
-const MAX_CLIP = 90;
 // Small models on CPU read ~100 tokens/s, so long transcripts are condensed to roughly this
 // many characters (≈2.5k tokens) to keep a request around a minute.
 const TRANSCRIPT_CHARS = 9000;

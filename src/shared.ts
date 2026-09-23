@@ -4,6 +4,10 @@ import { ClipError, cancelled } from './ytdlp';
 
 export const HEIGHTS = [360, 480, 720, 1080, 1440, 2160];
 
+// Length of a suggested clip, for every picker (AI suggestions and the moment finder).
+export const MIN_CLIP = 15;
+export const MAX_CLIP = 90;
+
 export const isVideoId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{11}$/.test(value);
 
 export const exists = (file: string) =>

@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** bug 6
+**Next up:** Tier 1 item 1 (loudness normalisation)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -277,7 +277,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 3. Jobs are cancellable: `DELETE /api/jobs/:id`; `JobControl.signal` reaches `runFfmpeg`, `runYtDlp`, whisper/Demucs, Ollama and the limiter queue (a queued job leaves without taking a slot); shared source/audio downloads are ref-counted and stop only when every caller cancelled (callers without a signal keep them going; the `.part` stays for resume). Page side: `runJob` cancels on abort and on `pagehide`; Cancel export button, Cancel next to Transcribe, second click on a download / YouTube import cancels; export errors stay 15s. Verified: running + queued export cancelled (no ffmpeg left, next export fine), 4K source download (yt-dlp killed), 240s transcription (whisper killed), finder job; headless: Cancel export and leaving the page mid-export both stop ffmpeg
 - ✅ 4. Export is disabled (with a tooltip) while auto reframe runs, since export reads the keyframes when it starts; re-enabled when reframe finishes or is cancelled. Verified headless: disabled during a 60s reframe, enabled after (27 keyframes), enabled after Cancel
 - ✅ 5. `diskCached(kind, key, maxAge, make)` in `shared.ts` keeps small JSON results in `data/cache/<kind>/<key>.json` (write aside + rename, concurrent callers share one fetch, failures not stored): heatmap 6 h, comments 24 h, loudness forever (the audio never changes). Verified: heatmap 0.97 s → 0.00 s; signals for a 10-min talk 20.5 s cold → 7 ms in a fresh process
-- ⬜ 6. Clip length limits disagree (15–90 vs 15–60)
+- ✅ 6. One limit, `MIN_CLIP`/`MAX_CLIP` = 15–90 s in `shared.ts`, used by AI suggestions and the finder (finder windows stay 20–60 s; only the edge snapping may now run to 90). Verified: finder on a 10-min talk with AI → 6 picks, 18.8–42 s
 
 ### Tier 1
 - ⬜ 1. Loudness normalisation on export
