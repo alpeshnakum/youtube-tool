@@ -269,7 +269,14 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** regression pass over all items, layout check, final notes
+**Status:** ALL-ITEMS-DONE — all 6 bugs and 28 features committed and pushed in session 1 (session 2 was not needed; its timer was removed).
+
+### Final pass
+- ✅ Regression: every headless test re-run after the last feature (28 scripts, ~180 checks) — all pass; the only failures were test selectors that the later Publish/Overlays additions made ambiguous, fixed in the tests
+- ✅ Layout: 1440×900, 1280×720, 390×844 — no sideways scroll or panel overflow with all 10 tools; empty Stickers/Cuts timeline rows now hidden so the video row stays in view on short screens
+- ✅ Combined export: music track (ducked) + logo + timed sticker + colour background + a cut → 9.0 s video and audio, everything placed right
+- ✅ `npm run build` clean; a read-only review of the whole diff raised two findings, both checked and not real (logo input numbering is right; the diarization timeout is generous)
+- Notes: open the app as `localhost` (a bare IP hops to nip.io, a different origin with separate saved projects); heavy optional models install through `setup.sh` (audio events, diarization, TTS ~450 MB total)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
