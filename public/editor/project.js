@@ -2,7 +2,7 @@ import { newId, same } from './util.js';
 
 const VERSION = 1;
 const SAVE_DELAY = 500;
-const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches', 'stickers', 'cuts', 'split'];
+const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta', 'progress', 'color', 'watermark', 'punches', 'stickers', 'cuts', 'split', 'background'];
 const PREFS = ['quality', 'view', 'phoneUi'];
 const KEYS = [...CONTENT, ...PREFS];
 
@@ -41,6 +41,7 @@ function sanitize(saved, defaults) {
   state.progress = { ...defaults.progress, ...(isObject(state.progress) && state.progress) };
   state.color = { ...defaults.color, ...(isObject(state.color) && state.color) };
   state.watermark = { ...defaults.watermark, ...(isObject(state.watermark) && state.watermark) };
+  state.background = { ...defaults.background, ...(isObject(state.background) && state.background) };
   const meta = isObject(state.meta) ? state.meta : {};
   state.meta = Object.fromEntries(Object.entries(defaults.meta).map(([key, value]) => [key, typeof meta[key] === 'string' ? meta[key] : value]));
   const audio = isObject(state.audio) ? state.audio : {};

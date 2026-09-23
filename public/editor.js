@@ -18,6 +18,7 @@ import { createBatch } from './editor/batch.js';
 import { DEFAULT_COLOR, registerColor } from './editor/color.js';
 import { registerStickers } from './editor/stickers.js';
 import { registerCuts } from './editor/cuts.js';
+import { DEFAULT_BACKGROUND, mountBackground } from './editor/background.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -93,6 +94,7 @@ async function init() {
       stickers: [],
       cuts: [],
       split: null,
+      background: DEFAULT_BACKGROUND,
       watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
@@ -182,6 +184,7 @@ async function init() {
   registerOverlays({ preview });
   registerStickers({ preview });
   registerCuts();
+  mountBackground({ store, preview });
   registerExportHook(registerColor({ preview }));
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });

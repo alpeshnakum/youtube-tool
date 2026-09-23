@@ -80,6 +80,8 @@ export function createPreview({ store, video, root }) {
   let grade = { filter: 'none', apply: null };
   // Drawn on the graded picture, under the captions (logos, stickers): fn(ctx, width, height, time).
   const decorations = new Set();
+  // Person cut-out, after the grade and before the decorations: fn(ctx, width, height, time).
+  let background = null;
   const frameHooks = new Set();
   const layoutHooks = new Set();
   const readyHooks = new Set();
@@ -159,6 +161,7 @@ export function createPreview({ store, video, root }) {
         }
         c.filter = 'none';
         grade.apply?.(c, picture.width, picture.height);
+        background?.(c, picture.width, picture.height, video.currentTime);
         for (const fn of decorations) fn(c, picture.width, picture.height, video.currentTime);
       }
       return;
@@ -397,6 +400,10 @@ export function createPreview({ store, video, root }) {
     getSource: () => ({ ...source }),
     setGrade(next) {
       grade = next;
+      dirty = true;
+    },
+    setBackground(fn) {
+      background = fn;
       dirty = true;
     },
     addDecoration(fn) {

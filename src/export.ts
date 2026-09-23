@@ -1,15 +1,16 @@
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type SpeechPoint, assetPath, readAssetSync, speechCurve } from './audio';
-import { probeFps, runFfmpeg } from './ffmpeg';
+import { FFMPEG, probeFps, runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureAudio, ensureSource } from './media';
-import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
+import { HEIGHTS, createLimiter, exists, isVideoId, makeTempDir } from './shared';
 import { writeZip } from './zip';
 import { lutExists, lutPath } from './luts';
 import { imageExists, imagePath } from './images';
-import { ClipError } from './ytdlp';
+import { ClipError, cancelled } from './ytdlp';
 
 const MAX_KEYFRAMES = 5000;
 // Shorts, Reels and TikTok play back around -14 LUFS; quieter uploads sound weak next to others.
@@ -104,6 +105,14 @@ interface Split {
   bottom: Crop;
 }
 
+// Person cut-out: everything the segmenter doesn't see as a person is blurred or painted over.
+interface Background {
+  mode: 'blur' | 'color';
+  color: string;
+  // Blur radius as a fraction of the output width.
+  blur: number;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -126,6 +135,7 @@ export interface ExportRequest {
   punches?: Punch[];
   cuts?: Cut[];
   split?: Split;
+  background?: Background;
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -168,7 +178,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches, cuts, split } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches, cuts, split, background } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -230,6 +240,12 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   ) {
     throw new ClipError('Invalid zooms.', 400);
   }
+  if (
+    background !== undefined &&
+    (!['blur', 'color'].includes(background?.mode) || typeof background.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(background.color) || !(finite(background.blur) && background.blur > 0 && background.blur <= 0.2))
+  ) {
+    throw new ClipError('Invalid background.', 400);
+  }
   const cropOk = (c: Crop | undefined) => Boolean(c) && [c!.x, c!.y, c!.w, c!.h].every(fraction) && c!.w > 0 && c!.h > 0;
   if (split !== undefined && !(cropOk(split?.top) && cropOk(split?.bottom))) throw new ClipError('Invalid split layout.', 400);
   const length = end - start;
@@ -258,6 +274,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     punches: punches?.length ? punches : undefined,
     cuts: cuts?.length ? mergeCuts(cuts, length) : undefined,
     split,
+    background,
     filename: (safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`).replace(/\.mp4$/, still === undefined ? '.mp4' : '.png'),
   };
 }
@@ -383,6 +400,47 @@ function gradeFilters({ matrix: m, contrast, lut }: Grade): string[] {
   ];
 }
 
+const SEGMENT_PYTHON = path.resolve(process.cwd(), '.tools/audio-events/bin/python');
+const SEGMENT_SCRIPT = path.resolve(process.cwd(), 'scripts/segment.py');
+const SEGMENT_MODEL = path.resolve(process.cwd(), 'public/models/selfie_segmenter.tflite');
+const MASK = 256;
+
+// Person masks for the clip as it will look (same crop, zoom, split and grade), from MediaPipe's
+// selfie segmenter on LiteRT: frames go in letterboxed to 256×256 and come back as a lossless gray
+// video with one mask per frame; `box` is the crop that undoes the letterbox.
+async function personMask(inputs: string[], filters: string[], output: { width: number; height: number }, still: boolean, tempDir: string, control: JobControl): Promise<{ file: string; box: string }> {
+  if (!(await exists(SEGMENT_PYTHON))) throw new ClipError('Background removal needs scripts/setup-audio-events.sh (LiteRT).', 503);
+  const fw = output.width >= output.height ? MASK : Math.max(2, Math.round((MASK * output.width) / output.height / 2) * 2);
+  const fh = output.width >= output.height ? Math.max(2, Math.round((MASK * output.height) / output.width / 2) * 2) : MASK;
+  const px = (MASK - fw) / 2;
+  const py = (MASK - fh) / 2;
+  const file = path.join(tempDir, 'mask.mkv');
+  const fps = /fps=([\d.]+)/.exec(filters.join(','))?.[1] ?? String(await probeFps(inputs[inputs.indexOf('-i') + 1]));
+  // A file, like the main graph: reframe expressions can outgrow one argv string.
+  const script = path.join(tempDir, 'mask-filter.txt');
+  await writeFile(script, `${filters.join(',')},scale=${fw}:${fh},pad=${MASK}:${MASK}:${px}:${py}`);
+  await new Promise<void>((resolve, reject) => {
+    const decode = spawn(FFMPEG, ['-v', 'error', ...inputs, '-map', '0:v', '-filter_script:v', script, ...(still ? ['-frames:v', '1'] : []), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const segment = spawn(SEGMENT_PYTHON, [SEGMENT_SCRIPT, SEGMENT_MODEL], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const encode = spawn(FFMPEG, ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${MASK}x${MASK}`, '-r', fps, '-i', '-', '-c:v', 'ffv1', file], { stdio: ['pipe', 'ignore', 'pipe'] });
+    decode.stdout.pipe(segment.stdin);
+    segment.stdout.pipe(encode.stdin);
+    const stop = () => [decode, segment, encode].forEach((p) => p.kill('SIGKILL'));
+    control.signal.addEventListener('abort', stop, { once: true });
+    let err = '';
+    encode.stderr.on('data', (chunk) => (err = (err + chunk).slice(-1000)));
+    encode.on('close', (code) => {
+      control.signal.removeEventListener('abort', stop);
+      if (control.signal.aborted) reject(cancelled());
+      else if (code === 0) resolve();
+      else reject(new ClipError(`Finding the person failed: ${err.trim() || code}`));
+    });
+  });
+  return { file, box: `${fw}:${fh}:${px}:${py}` };
+}
+
 // First pass of loudnorm: measures the finished mix so the second pass can apply one linear gain
 // (single-pass loudnorm rides the level up and down through the clip).
 async function measureLoudness(inputs: string[], mix: string, length: number, control: JobControl): Promise<string | null> {
@@ -506,7 +564,23 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
     // Logos go over the graded picture and under the captions; each image input is one frame
     // that overlay keeps showing to the end.
     const firstLogo = 1 + tracks.length;
-    const video = [`[0:v]${filters.join(',')}[p0]`];
+    const video = [`[0:v]${filters.join(',')}[${req.background ? 'base' : 'p0'}]`];
+    if (req.background) {
+      control.stage('Finding the person');
+      const mask = await personMask(inputs.slice(0, still ? 4 : 6), filters, output, still, tempDir, control);
+      inputs.push('-i', mask.file);
+      const bg =
+        req.background.mode === 'blur'
+          ? `boxblur=luma_radius=${Math.max(1, Math.round(output.width * req.background.blur))}:luma_power=2:chroma_radius=${Math.max(1, Math.round((output.width * req.background.blur) / 2))}:chroma_power=2`
+          : `drawbox=x=0:y=0:w=iw:h=ih:color=${req.background.color}:t=fill`;
+      video.push(
+        `[${firstLogo + logos.length}:v]crop=${mask.box},scale=${output.width}:${output.height},format=gray,boxblur=${Math.max(1, Math.round(output.width / 400))}[mask]`,
+        `[base]split[fg][under]`,
+        `[under]${bg}[bg]`,
+        `[fg][mask]alphamerge[person]`,
+        `[bg][person]overlay=format=auto,format=yuv420p[p0]`
+      );
+    }
     logos.forEach((l, i) => {
       video.push(`[${firstLogo + i}:v]scale=${l.width}:-2,format=rgba,colorchannelmixer=aa=${l.opacity.toFixed(3)}[l${i}]`);
       const when = l.start === undefined || still ? '' : `:enable='between(t,${l.start.toFixed(3)},${l.end!.toFixed(3)})'`;

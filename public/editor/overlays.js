@@ -1,5 +1,6 @@
 import { registerExportHook, registerTool } from './shell.js';
 import { assColor, assText } from './ass.js';
+import { DEFAULT_BACKGROUND } from './background.js';
 
 const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M3 16h9" stroke-width="3" /></svg>';
 
@@ -133,6 +134,15 @@ export function registerOverlays({ preview }) {
           <div class="tx-row"><span>Height</span><input data-o="size" type="range" min="0.3" max="3" step="0.1" aria-label="Progress bar height" /><output data-o="size-value" class="mono"></output></div>
           <label class="tx-row"><span>Track</span><input data-o="track" type="checkbox" /> Show the unfilled part</label>
         </div>
+        <h3 class="ed-sub">Background</h3>
+        <div class="ed-seg" role="group" aria-label="Background behind the person">
+          <button type="button" data-bg="none" aria-pressed="true">Keep</button>
+          <button type="button" data-bg="blur" aria-pressed="false">Blur</button>
+          <button type="button" data-bg="color" aria-pressed="false">Colour</button>
+        </div>
+        <div class="tx-row" data-b="color-row"><span>Colour</span><input data-b="color" type="color" aria-label="Background colour" /></div>
+        <div class="tx-row" data-b="blur-row"><span>Blur</span><input data-b="blur" type="range" min="0.01" max="0.08" step="0.005" aria-label="Background blur" /></div>
+        <p class="ed-hint">Finds the person in every frame (on this computer) and blurs or paints over the rest.</p>
         <h3 class="ed-sub">Watermark</h3>
         <input data-w="text" class="tx-input pb-input" type="text" maxlength="60" placeholder="@yourhandle" aria-label="Watermark text" />
         <div class="co-lut ov-logo">
@@ -147,6 +157,15 @@ export function registerOverlays({ preview }) {
         <p data-w="note" class="ed-note" hidden></p>`;
       const o = (name) => panel.querySelector(`[data-o="${name}"]`);
       const w = (name) => panel.querySelector(`[data-w="${name}"]`);
+      const bgEl = (name) => panel.querySelector(`[data-b="${name}"]`);
+      const bgButtons = [...panel.querySelectorAll('[data-bg]')];
+      const background = () => ({ ...DEFAULT_BACKGROUND, ...store.get().background });
+      const setBackground = (patch, history = true) => store.set({ background: { ...background(), ...patch } }, { history });
+      for (const b of bgButtons) b.addEventListener('click', () => setBackground({ mode: b.dataset.bg }));
+      bgEl('color').addEventListener('input', () => setBackground({ color: bgEl('color').value }, false));
+      bgEl('color').addEventListener('change', () => store.commit());
+      bgEl('blur').addEventListener('input', () => setBackground({ blur: Number(bgEl('blur').value) }, false));
+      bgEl('blur').addEventListener('change', () => store.commit());
       const positions = [...panel.querySelectorAll('[data-position]')];
 
       function render() {
@@ -158,6 +177,12 @@ export function registerOverlays({ preview }) {
         if (document.activeElement !== o('size')) o('size').value = String(p.size);
         o('size-value').textContent = `${p.size.toFixed(1)}%`;
         o('track').checked = p.track;
+        const bgNow = background();
+        for (const b of bgButtons) b.setAttribute('aria-pressed', String(b.dataset.bg === bgNow.mode));
+        bgEl('color-row').hidden = bgNow.mode !== 'color';
+        bgEl('blur-row').hidden = bgNow.mode !== 'blur';
+        bgEl('color').value = bgNow.color;
+        if (document.activeElement !== bgEl('blur')) bgEl('blur').value = String(bgNow.blur);
         const m = watermark();
         if (document.activeElement !== w('text')) w('text').value = m.text;
         w('name').textContent = m.image ? 'Logo loaded' : 'None';
@@ -207,7 +232,7 @@ export function registerOverlays({ preview }) {
       ctx.captions.addAssLayer(progressLayer);
       ctx.captions.addAssLayer(watermarkLayer);
       store.subscribe((next, prev) => {
-        if (next.progress === prev.progress && next.watermark === prev.watermark && next.output === prev.output) return;
+        if (next.progress === prev.progress && next.watermark === prev.watermark && next.output === prev.output && next.background === prev.background) return;
         render();
         preview.redraw();
         ctx.captions.requestRender();
