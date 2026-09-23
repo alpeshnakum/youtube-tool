@@ -6,6 +6,7 @@ import { publicJob, startJob } from './jobs';
 import { toolStatus, transcribe, validateTranscribe } from './whisper';
 import { TRANSLATE_TO, translateLines } from './moments';
 import { makeTempDir } from './shared';
+import { diarizationReady, speakerTurns } from './diarize';
 import { writeFile } from 'node:fs/promises';
 import { isVideoId } from './shared';
 import { ClipError } from './ytdlp';
@@ -18,7 +19,24 @@ const fail = (res: express.Response, error: unknown) => {
 };
 
 router.get('/api/captions/status', async (_req, res) => {
-  res.json(await toolStatus());
+  res.json({ ...(await toolStatus()), speakers: await diarizationReady() });
+});
+
+router.post('/api/captions/speakers', (req, res) => {
+  const { videoId, start, end } = req.body ?? {};
+  if (!isVideoId(videoId) || !(Number(start) >= 0) || !(Number(end) > Number(start)) || end - start > 3 * 60 * 60) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const job = startJob(async (control) => {
+    control.stage('Telling voices apart');
+    const turns = await speakerTurns(videoId, Number(start), Number(end), control.signal);
+    const tempDir = await makeTempDir('speakers');
+    const file = path.join(tempDir, 'speakers.json');
+    await writeFile(file, JSON.stringify(turns));
+    return { file, filename: 'speakers.json', tempDir };
+  });
+  res.status(202).json(publicJob(job));
 });
 
 router.get('/api/captions/youtube', async (req, res) => {

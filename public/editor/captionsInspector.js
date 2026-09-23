@@ -268,6 +268,7 @@ export function mountCaptionInspector(panel, api) {
       control('blur', 'Glow', range(0, 10, 0.5)),
       control('box', 'Box', el('input', { type: 'checkbox' })),
       control('uppercase', 'Uppercase', el('input', { type: 'checkbox' })),
+      control('speakerColors', 'Colour by speaker', el('input', { type: 'checkbox' })),
       control('boxColor', 'Box colour', color()),
       control('boxOpacity', 'Box opacity', range(0, 100, 5)),
       control('position', 'Position', select([['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']])),

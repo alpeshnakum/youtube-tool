@@ -73,6 +73,7 @@ const BASE_STYLE = {
   uppercase: false,
   maxWords: 7,
   animation: 'none',
+  speakerColors: false,
 };
 
 const PRESETS = [
@@ -148,6 +149,8 @@ const PRESETS = [
 ];
 
 const DEFAULT_OFFSET = { top: 12, middle: 0, bottom: 18 };
+// Speaker 1 keeps the style's colour; the others get these.
+const SPEAKER_COLORS = [null, '#7dd3fc', '#ffd43b', '#f472b6', '#a3e635', '#fb923c'];
 const MIN_LENGTH = 0.2;
 
 const resolveStyle = (style) => ({ ...BASE_STYLE, ...style });
@@ -189,7 +192,7 @@ function toLines(segments, maxWords) {
     for (let i = 0; i < words.length; i += maxWords) {
       const chunk = words.slice(i, i + maxWords);
       const next = words[i + maxWords];
-      lines.push({ start: chunk[0].start, end: next ? next.start : segment.end, words: chunk });
+      lines.push({ start: chunk[0].start, end: next ? next.start : segment.end, words: chunk, speaker: segment.speaker });
     }
   }
   lines.sort((a, b) => a.start - b.start);
@@ -224,7 +227,7 @@ function captionStyle(name, style, { width, height }, segments, range) {
   const place = `\\an${align}\\pos(${Math.round(width / 2)},${Math.round(y)})`;
   const shown = `\\1a&H00&\\3a&H${hex2(style.box ? boxAlpha : 0)}&\\4a&H80&`;
   const hidden = '\\1a&HFF&\\3a&HFF&\\4a&HFF&';
-  const text = assColor(style.color);
+  const baseText = assColor(style.color);
   const hl = assColor(style.highlight);
 
   const events = [];
@@ -235,7 +238,9 @@ function captionStyle(name, style, { width, height }, segments, range) {
     const ms = (t) => Math.max(0, Math.round((t - start) * 1000));
     const words = line.words.map((w) => ({ ...w, text: scriptFont(assText(style.uppercase ? w.text.toLocaleUpperCase() : w.text), font, fontSize) }));
 
-    let tags = place;
+    // Colour by speaker: each voice gets its own text colour (the style's colour for the first).
+    const text = style.speakerColors && line.speaker != null ? assColor(SPEAKER_COLORS[line.speaker % SPEAKER_COLORS.length] ?? style.color) : baseText;
+    let tags = place + (text !== baseText && !karaoke ? `\\1c${text}` : '');
     let body;
     if (style.blur > 0) tags += `\\blur${(style.blur * unit).toFixed(1)}`;
     if (style.animation === 'fade') tags += '\\fad(120,120)';
@@ -444,6 +449,7 @@ export function mountCaptions(panel, ctx) {
   );
   const translateBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Translate' });
   const translateCancel = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Cancel', hidden: true });
+  const speakersBtn = el('button', { type: 'button', className: 'btn btn--sm btn--ghost', textContent: 'Label speakers', hidden: true, title: 'Find who says each caption (runs locally)' });
   const translateRow = el('div', { className: 'cap-row', hidden: true, title: 'Machine translation by the local AI model: check it before posting.' }, [translateTo, translateBtn, translateCancel]);
 
   const count = el('span', { className: 'cap-count' });
@@ -465,6 +471,7 @@ export function mountCaptions(panel, ctx) {
       vocalsLabel,
       setupHint,
       translateRow,
+      speakersBtn,
       status,
     ]),
     el('div', { className: 'cap-head' }, [count, addBtn, styleBtn, srtBtn, vttBtn]),
@@ -483,11 +490,12 @@ export function mountCaptions(panel, ctx) {
 
   function makeRow(id) {
     const time = el('button', { type: 'button', className: 'cap-line__time mono' });
+    const speaker = el('span', { className: 'cap-line__speaker', hidden: true });
     const text = el('textarea', { className: 'cap-line__text', rows: 1, spellcheck: false });
     const action = (name, title, onclick) => el('button', { type: 'button', className: 'cap-act', title, ariaLabel: title, innerHTML: icon(name), onclick });
     const merge = action('merge', 'Merge with next', () => mergeNext(id));
     const item = el('li', { className: 'cap-line' }, [
-      time,
+      el('div', { className: 'cap-line__meta' }, [time, speaker]),
       text,
       el('div', { className: 'cap-line__acts' }, [action('split', 'Split at playhead', () => split(id)), merge, action('delete', 'Delete caption', () => remove(id))]),
     ]);
@@ -497,7 +505,7 @@ export function mountCaptions(panel, ctx) {
       if (event.target.closest('.cap-line__acts')) return;
       if (selectedId() !== id) selectAndSeek(id);
     });
-    return { item, time, text, merge };
+    return { item, time, text, merge, speaker };
   }
 
   function inClip(segment, range) {
@@ -523,6 +531,8 @@ export function mountCaptions(panel, ctx) {
         rows.set(segment.id, row);
       }
       row.time.textContent = clock(segment.start);
+      row.speaker.hidden = segment.speaker == null;
+      row.speaker.textContent = segment.speaker == null ? '' : `S${segment.speaker + 1}`;
       if (document.activeElement !== row.text) row.text.value = segment.text;
       row.merge.disabled = segment === captions.segments.at(-1);
       if (list.children[i] !== row.item) list.insertBefore(row.item, list.children[i] ?? null);
@@ -639,6 +649,7 @@ export function mountCaptions(panel, ctx) {
     busy = value;
     youtubeBtn.disabled = value;
     translateBtn.disabled = value;
+    speakersBtn.disabled = value;
     transcribeBtn.disabled = value || transcribeBtn.dataset.unavailable === 'true';
     syncRegenerate();
   }
@@ -734,6 +745,41 @@ export function mountCaptions(panel, ctx) {
   }
 
   translateBtn.addEventListener('click', translate);
+
+  // Each caption in the clip gets the voice that overlaps it most.
+  async function labelSpeakers() {
+    if (busy) return;
+    const { range } = store.get();
+    setBusy(true);
+    try {
+      const job = await runJob('/api/captions/speakers', ({ stage, progress }) => setStatus(`${stage} ${Math.round(progress * 100)}%`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoId, start: range.start, end: range.end }),
+      });
+      const response = await fetch(`/api/jobs/${job.id}/file`);
+      if (!response.ok) throw new Error('The speaker labels expired. Try again.');
+      const turns = await response.json();
+      const overlap = (s, t) => Math.max(0, Math.min(s.end, t.end) - Math.max(s.start, t.start));
+      let labelled = 0;
+      setSegments(
+        caps().segments.map((s) => {
+          if (!inClip(s, range)) return s;
+          const best = turns.reduce((top, t) => (overlap(s, t) > (top ? overlap(s, top) : 0) ? t : top), null);
+          if (!best) return s;
+          labelled++;
+          return { ...s, speaker: best.speaker };
+        })
+      );
+      const voices = new Set(turns.map((t) => t.speaker)).size;
+      setStatus(`${voices} voice${voices === 1 ? '' : 's'} found; ${labelled} captions labelled. Turn on “Colour by speaker” in the caption style to show them.`);
+    } catch (error) {
+      setStatus(error.message || 'Speaker labelling failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  speakersBtn.addEventListener('click', labelSpeakers);
   fetch('/api/moments/status')
     .then((r) => r.json())
     .then((ai) => (translateRow.hidden = !ai.available))
@@ -749,6 +795,7 @@ export function mountCaptions(panel, ctx) {
       transcribeBtn.disabled = busy || !tools.whisper;
       setupHint.hidden = tools.whisper;
       vocalsLabel.hidden = !tools.demucs;
+      speakersBtn.hidden = !tools.speakers;
       syncRegenerate();
     })
     .catch(() => {});

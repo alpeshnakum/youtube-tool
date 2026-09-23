@@ -33,7 +33,8 @@ would need cookies, proxies and a PO-token provider to do the same job.)
 Installs ffmpeg, yt-dlp (with the `yt-dlp-ejs` scripts), Deno and the npm packages, using brew,
 apt, dnf, pacman or pipx/pip — whichever is available, then runs `scripts/setup-captions.sh`
 (whisper.cpp, model, fonts), `scripts/setup-reframe.sh` (face model), `scripts/setup-audio-events.sh`
-(YAMNet on LiteRT, ~120 MB, hears laughter and applause) and, with the flags, Demucs
+(YAMNet on LiteRT, ~120 MB, hears laughter and applause), `scripts/setup-diarization.sh` (sherpa-onnx
+speaker diarization, ~35 MB of models) and, with the flags, Demucs
 (~1 GB, PyTorch CPU) and `scripts/setup-ai.sh` (Ollama + ~2 GB model). Node 18+ must already be
 installed.
 
@@ -248,5 +249,5 @@ src/
   export.ts          editor export renderer
   captions.ts, whisper.ts, captionRoutes.ts   captions
   scenes.ts, moments.ts, momentRoutes.ts      scene cuts, AI picks
-scripts/             setup-captions.sh, setup-reframe.sh, setup-audio-events.sh, setup-ai.sh, audio_events.py
+scripts/             setup-captions.sh, setup-reframe.sh, setup-audio-events.sh, setup-diarization.sh, setup-ai.sh, audio_events.py, diarize.py
 ```

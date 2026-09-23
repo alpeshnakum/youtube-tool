@@ -523,3 +523,19 @@
   font: inherit;
   font-size: 0.88rem;
 }
+
+.cap-line__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.cap-line__speaker {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
