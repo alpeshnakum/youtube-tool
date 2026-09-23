@@ -65,6 +65,7 @@ async function init() {
     videoId,
     duration,
     urlRange: params.has('start') ? { start: s, end: e } : null,
+    projectId: /^[0-9a-f]{16}$/.test(params.get('p') ?? '') ? params.get('p') : null,
     defaults: {
       videoId,
       quality: 1080,

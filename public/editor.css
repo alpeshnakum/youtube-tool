@@ -849,7 +849,7 @@
 .tl-scroll {
   position: relative;
   min-height: 132px;
-  max-height: clamp(150px, 31vh, 280px);
+  max-height: clamp(150px, max(25vh, 100vh - 620px), 280px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;

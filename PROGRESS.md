@@ -250,3 +250,65 @@ Review: 17 findings (1 medium, rest low); no XSS, no path traversal, ASS text es
 - ✅ Uploads decoded with `-format_whitelist` (media containers only) — an HLS playlist upload could make ffmpeg read other local files (matters with `HOST=0.0.0.0`)
 - ✅ `data/media/assets` left out of the video-cache size total (a big audio library evicted every video older than 10 min on each prune)
 - ✅ Verified: waveform 281.57s, 14,079 peaks, 0.28s cold, no leftover tmp; mp3 upload OK; `.m3u8` playlist pointing at `/etc/passwd` → 400; corrupt cache → 200 rebuilt
+
+### Final pass — integration fixes + editor end to end ✅ (Integration agent)
+- ✅ Track order top→bottom: heat/range strip, Text, Captions, Video, Original, Audio; clip frame + handles drawn on the Video row only
+- ✅ Playhead clamped into the range after undo/redo/moment picks (110.95 → 96 after undoing a trim)
+- ✅ `timeline.blocks` bounds per drag kind `(item, kind: move|start|end)`; audio trims stop exactly at the file edges during the drag (workaround removed)
+- ✅ Text drag keeps the whole box on screen; timeline height `clamp(150px, max(25vh, 100vh - 620px), 280px)` → all six tracks fit at 1440×900
+- ✅ Review items 1–13: rAF-throttled caption/text refresh (live while dragging); 8-sound cap in the UI; undo clears dangling selections; system `set` for Original output (no stray undo step); volume/fade reshape playing gains in place; Export waits for the audio library (retry once) and clamps trims to real file lengths; project `sanitize` deep-merges + drops malformed entries; Words/line rounded 1–20; library reload after a cancelled-but-processing upload; Delete key for audio; text attaches its ASS layer once; shared `public/editor/util.js` + `ass.js` (ids via `crypto.getRandomValues` — `randomUUID` needs https/localhost, phones use LAN http); unused ctx fields and section-banner comments removed; timeline tracks redraw only on their own state keys, filmstrip sprite LRU (48), unused decoded audio dropped
+- ✅ Scenario A: home → peak (73–96) → Edit → 1080p editor → reframe (23 keyframes, 3.1s) → 90 YouTube captions + Karaoke → Trending text dragged → 20s tone −10 dB, fades 1 / 1.5s at +2s, original −12 dB → Phone/TikTok + safe zone → export 9s → 1080×1920, 23.02s; preview vs export SSIM 0.94–0.98; tone silent before 2.00s, fade 2–3s, −40.4 dB (−40.36 expected), fade-out 20.5–22s; original −12 dB confirmed by cancellation (−70 dB residual)
+- ✅ Scenario B: reload restores format, keyframes, captions + style, text, audio, original level, Phone/TikTok; Undo disabled after load; Start over + undo/redo
+- ✅ Layout: 1440×900 / 1280×720 no page scroll, 390px no sideways scroll
+- Remaining: at 390px the "Project restored · Start over" toast wraps inside the phone top bar; Original-aspect output isn't re-fitted in older undo snapshots after a quality switch; sync by ear and real phones unverified
+- Note: commit `9b0c06c` (pushed to `origin/feat/tiktok-editor`, 18:53) was not made by the coordinator — the agents were told not to commit
+
+## Overnight job — Phase 9 (branch `feat/tiktok-editor`, 2026-09-23 → 24)
+
+Unattended run: every item implemented, tested in the running app (headless Chrome via
+puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
+cannot be made to work is listed with the reason instead of committed.
+
+**Next up:** bug 2
+
+### Bugs
+- ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
+- ⬜ 2. Editor loads fonts from Google Fonts
+- ⬜ 3. Jobs cannot be cancelled; child processes keep running
+- ⬜ 4. Export allowed while auto reframe runs
+- ⬜ 5. Heatmap/comment/loudness caches lost on restart
+- ⬜ 6. Clip length limits disagree (15–90 vs 15–60)
+
+### Tier 1
+- ⬜ 1. Loudness normalisation on export
+- ⬜ 2. SRT/VTT download + transcripts kept on disk
+- ⬜ 3. Auto title/description/hashtags
+- ⬜ 4. Keep whisper reaction tags
+- ⬜ 5. SponsorBlock
+- ⬜ 6. Progress bar overlay
+- ⬜ 7. Hook text template
+- ⬜ 8. Keyboard shortcuts + help sheet
+- ⬜ 9. Saved caption presets + active-word styles
+- ⬜ 10. Export presets + file names
+
+### Tier 2
+- ⬜ 11. Music ducking
+- ⬜ 12. Channel/playlist scan
+- ⬜ 13. Batch export ZIP
+- ⬜ 14. Colour filters / LUTs
+- ⬜ 15. Watermark / logo
+- ⬜ 16. Thumbnail / cover
+- ⬜ 17. Caption translation
+- ⬜ 18. Auto zoom on loud moments
+- ⬜ 19. Audio clean-up
+- ⬜ 20. Live-chat replay heatmap
+- ⬜ 21. Laughter/applause detection without captions
+- ⬜ 22. Emoji / sticker overlays
+- ⬜ 23. Several projects per video + list
+
+### Tier 3
+- ⬜ 24. Jump cuts
+- ⬜ 25. Active speaker + split-screen
+- ⬜ 26. Speaker diarization
+- ⬜ 27. Voiceover / dubbing (TTS)
+- ⬜ 28. Background removal
