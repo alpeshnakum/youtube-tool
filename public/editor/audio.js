@@ -37,25 +37,39 @@ const ICONS = {
 
 const DEFAULT_ORIGINAL = { volumeDb: 0, muted: false };
 
+// How far a ducked track drops at clip time t: the server's speech points (0 quiet, 1 speech),
+// linear between them like the export's volume expression.
+function speechAt(speech, t) {
+  if (!speech?.length) return 0;
+  const i = speech.findIndex((p) => p.t > t);
+  if (i === 0) return speech[0].s;
+  if (i === -1) return speech.at(-1).s;
+  const a = speech[i - 1];
+  const b = speech[i];
+  return a.s + ((b.s - a.s) * (t - a.t)) / (b.t - a.t);
+}
+
 // Gain at t seconds into a track of the given playable length: volume times both linear fades,
-// the same shape as ffmpeg's default (triangular) afade in the export.
-function gainAt(track, length, t) {
+// the same shape as ffmpeg's default (triangular) afade in the export, times the ducking.
+function gainAt(track, length, t, speech) {
   const fadeIn = Math.min(track.fadeIn, length);
   const fadeOut = Math.min(track.fadeOut, length);
   let gain = dbToGain(track.volumeDb);
   if (fadeIn > 0) gain *= clamp(t / fadeIn, 0, 1);
   if (fadeOut > 0) gain *= clamp((length - t) / fadeOut, 0, 1);
+  if (track.duckDb < 0 && speech) gain *= 1 - speechAt(speech, track.start + t) * (1 - dbToGain(track.duckDb));
   return gain;
 }
 
 // Where the gain curve bends; overlapping fades multiply into a curve, so sample that stretch.
-function breakpoints(track, length) {
+function breakpoints(track, length, speech) {
   const fadeIn = Math.min(track.fadeIn, length);
   const fadeOut = Math.min(track.fadeOut, length);
   const points = [0, fadeIn, length - fadeOut, length];
   if (fadeIn > length - fadeOut) {
     for (let i = 1; i < 16; i++) points.push(length - fadeOut + ((fadeIn - (length - fadeOut)) * i) / 16);
   }
+  if (track.duckDb < 0 && speech) for (const p of speech) if (p.t > track.start && p.t < track.start + length) points.push(p.t - track.start);
   return [...new Set(points)].sort((a, b) => a - b);
 }
 
@@ -75,6 +89,25 @@ function createPlayback({ store, video, notify }) {
   const tracks = () => store.get().audio.tracks;
   const original = () => store.get().audio.original;
   const boosted = () => !original().muted && original().volumeDb > 0;
+  // Speech points for the clip, fetched while any track ducks; null when nothing should duck.
+  let speech = null;
+  let speechKey = '';
+  const ducking = () => !original().muted && tracks().some((t) => t.duckDb < 0) ? speech : null;
+
+  function loadSpeech() {
+    const { videoId, range } = store.get();
+    const key = `${range.start}:${range.end}`;
+    if (!tracks().some((t) => t.duckDb < 0) || key === speechKey) return;
+    speechKey = key;
+    fetch(`/api/speech?v=${videoId}&start=${range.start}&end=${range.end}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error())))
+      .then((points) => {
+        if (key !== speechKey) return;
+        speech = points;
+        if (anchor) regain();
+      })
+      .catch(() => (speechKey = ''));
+  }
 
   function load(assetId) {
     if (decoded.has(assetId) || pending.has(assetId) || failed.has(assetId)) return;
@@ -174,9 +207,10 @@ function createPlayback({ store, video, notify }) {
   }
 
   function automate(param, track, length, into, when, rate) {
-    param.setValueAtTime(gainAt(track, length, into), when);
-    for (const point of breakpoints(track, length)) {
-      if (point > into) param.linearRampToValueAtTime(gainAt(track, length, point), when + (point - into) / rate);
+    const words = ducking();
+    param.setValueAtTime(gainAt(track, length, into, words), when);
+    for (const point of breakpoints(track, length, words)) {
+      if (point > into) param.linearRampToValueAtTime(gainAt(track, length, point, words), when + (point - into) / rate);
     }
   }
 
@@ -224,7 +258,11 @@ function createPlayback({ store, video, notify }) {
   const timing = (list) => JSON.stringify(list.map(({ id, assetId, start, trimStart, duration }) => [id, assetId, start, trimStart, duration]));
 
   store.subscribe((next, prev) => {
-    if (!same(next.audio.original, prev.audio.original)) applyOriginal();
+    if (next.audio !== prev.audio || next.range !== prev.range) loadSpeech();
+    if (!same(next.audio.original, prev.audio.original)) {
+      applyOriginal();
+      if (anchor) regain();
+    }
     if (timing(next.audio.tracks) !== timing(prev.audio.tracks) || next.range.start !== prev.range.start) {
       for (const track of next.audio.tracks) load(track.assetId);
       for (const assetId of decoded.keys()) if (!next.audio.tracks.some((t) => t.assetId === assetId)) decoded.delete(assetId);
@@ -239,6 +277,7 @@ function createPlayback({ store, video, notify }) {
 
   for (const track of tracks()) load(track.assetId);
   applyOriginal();
+  loadSpeech();
 
   return {
     forget(assetId) {
@@ -313,7 +352,7 @@ export function registerAudio() {
     if (!changed) return;
     body.audio = {
       original: { volumeDb: original.volumeDb, muted: original.muted },
-      tracks: kept.map(({ assetId, start, trimStart, duration, volumeDb, fadeIn, fadeOut }) => ({
+      tracks: kept.map(({ assetId, start, trimStart, duration, volumeDb, fadeIn, fadeOut, duckDb = 0 }) => ({
         assetId,
         start,
         trimStart,
@@ -321,6 +360,7 @@ export function registerAudio() {
         volumeDb,
         fadeIn,
         fadeOut,
+        duckDb,
       })),
     };
   });
@@ -375,6 +415,8 @@ function mountAudio(panel, { store, video, timeline, notify, duration }) {
       volumeDb: 0,
       fadeIn: 0,
       fadeOut: 0,
+      // Background music is the usual case: it steps back while someone talks.
+      duckDb: -12,
     };
     setTracks((tracks) => [...tracks, track]);
     store.set({ selection: { type: 'audio', id: track.id } }, { history: false });
@@ -913,6 +955,15 @@ function mountInspector(panel, { store }, app) {
       <label class="field"><span>Trim start</span><input data-i="trim" type="text" inputmode="decimal" spellcheck="false" class="mono" /></label>
       <label class="field"><span>Length</span><input data-i="length" type="text" inputmode="decimal" spellcheck="false" class="mono" /></label>
     </div>
+    <label class="tx-row au-duck" data-i="duck-row"><span>Duck</span>
+      <select data-i="duck" class="tx-select" aria-label="Lower this sound while the video speaks">
+        <option value="0">Off</option>
+        <option value="-6">Under speech · −6 dB</option>
+        <option value="-12">Under speech · −12 dB</option>
+        <option value="-18">Under speech · −18 dB</option>
+        <option value="-24">Under speech · −24 dB</option>
+      </select>
+    </label>
     <div class="ed-switch-row au-mute-row" data-i="mute-row">
       <span><strong>Mute</strong><small>Silence the video’s own sound in the preview and the export.</small></span>
       <button data-i="mute" class="ed-switch" type="button" role="switch" aria-checked="false" aria-label="Mute the original audio"></button>
@@ -926,7 +977,10 @@ function mountInspector(panel, { store }, app) {
   const muteRow = i('mute-row');
   const muteSwitch = i('mute');
   const deleteBtn = i('delete');
+  const duckRow = i('duck-row');
+  const duckSelect = i('duck');
   const times = { start: i('start'), trim: i('trim'), length: i('length') };
+  duckSelect.addEventListener('change', () => setTrack({ duckDb: Number(duckSelect.value) }, true));
 
   const state = () => store.get();
   const selectedId = () => state().selection.id;
@@ -1056,6 +1110,8 @@ function mountInspector(panel, { store }, app) {
     nameEl.textContent = original ? 'Original audio' : t?.name ?? '';
     timesEl.hidden = original;
     deleteBtn.hidden = original;
+    duckRow.hidden = original;
+    if (t) duckSelect.value = String(t.duckDb ?? 0);
     muteRow.hidden = !original;
     muteSwitch.setAttribute('aria-checked', String(audio.original.muted));
     for (const control of controls) control.render(force);

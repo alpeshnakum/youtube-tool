@@ -565,3 +565,12 @@
   margin-top: 3px;
   line-height: 1.4;
 }
+
+.au-duck {
+  margin: 14px 0 4px;
+}
+
+.au-duck .tx-select {
+  flex: 1;
+  min-width: 0;
+}

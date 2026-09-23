@@ -225,3 +225,43 @@ export async function importYoutubeAudio(videoId: string, control: JobControl): 
     throw error;
   }
 }
+
+export interface SpeechPoint {
+  // Seconds from the clip start.
+  t: number;
+  // 0 = no speech, 1 = speech: how far ducked music goes down at this moment.
+  s: number;
+}
+
+const STEP = 0.1;
+const HOLD_STEPS = 3;
+const RELEASE_STEPS = 5;
+
+// When the original audio is speaking, from its waveform peaks: one value per 0.1 s, held briefly
+// across the gaps between words, dropping at once and recovering over half a second (a ducker's
+// attack and release). The preview and the export both follow these points, so they duck alike.
+export async function speechCurve(videoId: string, start: number, end: number): Promise<SpeechPoint[]> {
+  const { peaks, peaksPerSecond } = await videoWaveform(videoId);
+  const per = Math.round(STEP * peaksPerSecond);
+  const levels: number[] = [];
+  for (let t = start; t < end; t += STEP) {
+    const from = Math.floor(t * peaksPerSecond);
+    levels.push(Math.max(0, ...peaks.slice(from, from + per)));
+  }
+  const sorted = [...levels].sort((a, b) => a - b);
+  const threshold = Math.max(0.05, 0.35 * (sorted[Math.floor(sorted.length * 0.95)] ?? 0));
+  // Only the corners of the curve are kept: both ends of every flat stretch.
+  const points: SpeechPoint[] = [];
+  let held = 0;
+  let s = 0;
+  let prev: SpeechPoint | null = null;
+  levels.forEach((level, i) => {
+    held = level > threshold ? HOLD_STEPS : Math.max(0, held - 1);
+    s = held > 0 ? 1 : Math.max(0, s - 1 / RELEASE_STEPS);
+    const point = { t: Math.round(i * STEP * 1000) / 1000, s: Math.round(s * 1000) / 1000 };
+    if (prev && prev.s !== point.s && points.at(-1) !== prev) points.push(prev);
+    if (!prev || prev.s !== point.s || i === levels.length - 1) points.push(point);
+    prev = point;
+  });
+  return points;
+}

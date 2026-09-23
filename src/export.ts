@@ -1,6 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { assetPath, readAssetSync } from './audio';
+import { type SpeechPoint, assetPath, readAssetSync, speechCurve } from './audio';
 import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureSource } from './media';
@@ -46,6 +46,8 @@ interface AudioTrack {
   volumeDb: number;
   fadeIn: number;
   fadeOut: number;
+  // How far the track drops while the original audio speaks; 0 = no ducking.
+  duckDb: number;
 }
 
 interface AudioMix {
@@ -84,7 +86,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
     tracks: tracks.map((t: AudioTrack) => {
       const asset = readAssetSync(t?.assetId);
       if (!asset) throw new ClipError('An audio track refers to a missing file.', 400);
-      const { start, trimStart, duration, volumeDb, fadeIn, fadeOut } = t;
+      const { start, trimStart, duration, volumeDb, fadeIn, fadeOut, duckDb = 0 } = t;
       if (
         ![start, trimStart, duration, fadeIn, fadeOut].every(finite) ||
         !decibels(volumeDb) ||
@@ -92,11 +94,12 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
         fadeIn < 0 ||
         fadeOut < 0 ||
         !(duration > 0) ||
-        !(trimStart >= 0 && trimStart < asset.duration)
+        !(trimStart >= 0 && trimStart < asset.duration) ||
+        !(finite(duckDb) && duckDb <= 0 && duckDb >= -40)
       ) {
         throw new ClipError('Invalid audio track.', 400);
       }
-      return { assetId: asset.assetId, start, trimStart, duration: Math.min(duration, asset.duration - trimStart), volumeDb, fadeIn, fadeOut };
+      return { assetId: asset.assetId, start, trimStart, duration: Math.min(duration, asset.duration - trimStart), volumeDb, fadeIn, fadeOut, duckDb };
     }),
   };
 }
@@ -180,9 +183,25 @@ function track(keyframes: Keyframe[], axis: 'x' | 'y', size: 'iw' | 'ih'): strin
   return `if(lt(t,${first.t.toFixed(3)}),${hold(first)},if(gte(t,${last.t.toFixed(3)}),${hold(last)},${tree(0, keyframes.length - 2)}))`;
 }
 
+// Ducked gain over clip time t: piecewise linear through the speech points, split as a balanced
+// if() tree like the reframe track.
+function duckGain(points: SpeechPoint[], duckDb: number): string {
+  const depth = 1 - 10 ** (duckDb / 20);
+  const gain = (p: SpeechPoint) => (1 - p.s * depth).toFixed(4);
+  const lerp = (a: SpeechPoint, b: SpeechPoint) =>
+    `${gain(a)}+(${(Number(gain(b)) - Number(gain(a))).toFixed(4)})*(t-${a.t.toFixed(3)})/${Math.max(0.001, b.t - a.t).toFixed(3)}`;
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) return lerp(points[lo], points[lo + 1]);
+    const mid = (lo + hi) >> 1;
+    return `if(lt(t,${points[mid + 1].t.toFixed(3)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+  };
+  if (points.length < 2) return points.length ? gain(points[0]) : '1';
+  return `if(gte(t,${points.at(-1)!.t.toFixed(3)}),${gain(points.at(-1)!)},${tree(0, points.length - 2)})`;
+}
+
 // Input 0 is the clip; track i is input i + 1. Delayed tracks start at a later pts rather than
 // with leading silence, so a silent bed of exactly the clip length anchors the mix and sets its length.
-function audioGraph({ original, tracks }: AudioMix, length: number, out: string): string {
+function audioGraph({ original, tracks }: AudioMix, length: number, out: string, speech: SpeechPoint[]): string {
   const chains = [`anullsrc=r=48000:cl=stereo,atrim=duration=${length.toFixed(3)}[bed]`];
   const labels = ['[bed]'];
   if (!original.muted) {
@@ -199,8 +218,10 @@ function audioGraph({ original, tracks }: AudioMix, length: number, out: string)
         ...(fadeIn > 0 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
         ...(fadeOut > 0 ? [`afade=t=out:st=${(t.duration - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
         `volume=${t.volumeDb}dB`,
-        `adelay=delays=${Math.round(t.start * 1000)}:all=1[t${i}]`,
-      ].join(',')
+        `adelay=delays=${Math.round(t.start * 1000)}:all=1`,
+        // After adelay the track's timestamps are clip time, the time base of the speech points.
+        ...(t.duckDb < 0 && !original.muted && speech.length ? [`volume='${duckGain(speech, t.duckDb)}':eval=frame`] : []),
+      ].join(',') + `[t${i}]`
     );
     labels.push(`[t${i}]`);
   });
@@ -265,7 +286,9 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
       '-ss', String(req.start), '-to', String(req.end), '-i', source,
       ...(audio?.tracks ?? []).flatMap((t) => ['-t', (t.trimStart + t.duration).toFixed(3), '-i', assetPath(t.assetId)]),
     ];
-    const mix = audio ? audioGraph(audio, length, 'mix') : '[0:a]anull[mix]';
+    const ducked = audio && !audio.original.muted && audio.tracks.some((t) => t.duckDb < 0);
+    const speech = ducked ? await speechCurve(req.videoId, req.start, req.end) : [];
+    const mix = audio ? audioGraph(audio, length, 'mix', speech) : '[0:a]anull[mix]';
     let level = 'anull';
     if (req.normalize) {
       control.stage('Measuring loudness');
