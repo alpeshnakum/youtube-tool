@@ -56,6 +56,13 @@ function lastError(stderr: string): string {
   return lines.at(-1)?.trim() || 'ffmpeg failed.';
 }
 
+export async function probeFps(file: string): Promise<number> {
+  let stderr = '';
+  await runFfmpeg(['-i', file, '-t', '0', '-f', 'null', '-'], { onStderr: (text) => (stderr += text), timeoutMs: 30_000 });
+  const fps = Number(/, ([\d.]+) fps,/.exec(stderr)?.[1]);
+  return Number.isFinite(fps) && fps > 0 ? fps : 30;
+}
+
 export async function probeDuration(file: string): Promise<number> {
   let stderr = '';
   await runFfmpeg(['-i', file, '-t', '0', '-f', 'null', '-'], { onStderr: (text) => (stderr += text), timeoutMs: 30_000 });

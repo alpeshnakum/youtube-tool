@@ -265,3 +265,37 @@ export async function speechCurve(videoId: string, start: number, end: number): 
   });
   return points;
 }
+
+// Loudest moments of a clip for punch-in zooms: momentary loudness (400 ms) every 0.1 s, peaks at
+// least 4 LU over the clip's median and 4 s apart, strongest first. Times are from the clip start.
+export async function loudMoments(videoId: string, start: number, end: number): Promise<{ t: number; lu: number }[]> {
+  const audio = await ensureAudio(videoId);
+  const levels: number[] = [];
+  let time = 0;
+  let buffer = '';
+  await runFfmpeg(['-ss', String(start), '-to', String(end), '-i', audio, '-vn', '-af', 'ebur128=metadata=1,ametadata=print:key=lavfi.r128.M', '-f', 'null', '-'], {
+    timeoutMs: 5 * 60_000,
+    onStderr(text) {
+      buffer += text;
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const pts = /pts_time:([\d.]+)/.exec(line);
+        if (pts) time = Number(pts[1]);
+        const value = /lavfi\.r128\.M=(-?[\d.]+|-inf)/.exec(line);
+        if (value) levels[Math.round(time * 10)] = Math.max(-70, Number(value[1]) || -70);
+      }
+    },
+  });
+  const filled = Array.from(levels, (v) => v ?? -70);
+  const sorted = [...filled].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] ?? -70;
+  const peaks: { t: number; lu: number }[] = [];
+  filled.forEach((v, i) => {
+    // The first half second is the meter filling its 400 ms window, not the audio.
+    if (i >= 5 && v - median >= 4 && v >= (filled[i - 1] ?? -Infinity) && v >= (filled[i + 1] ?? -Infinity)) peaks.push({ t: Math.max(0, i / 10 - 0.3), lu: v - median });
+  });
+  const kept: { t: number; lu: number }[] = [];
+  for (const p of peaks.sort((a, b) => b.lu - a.lu)) if (kept.every((k) => Math.abs(k.t - p.t) >= 4)) kept.push(p);
+  return kept.map((p) => ({ t: Math.round(p.t * 100) / 100, lu: Math.round(p.lu * 10) / 10 }));
+}

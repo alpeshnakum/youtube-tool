@@ -86,6 +86,7 @@ async function init() {
       meta: EMPTY_META,
       progress: DEFAULT_PROGRESS,
       color: DEFAULT_COLOR,
+      punches: [],
       watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
@@ -243,6 +244,7 @@ async function init() {
       filename: exportFilename(state, meta.title),
     };
     if (state.keyframes) body.keyframes = state.keyframes;
+    if (state.punches.length) body.punches = state.punches;
     const ass = captions?.assForExport();
     if (ass) body.ass = ass;
 

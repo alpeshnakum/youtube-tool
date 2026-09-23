@@ -1,7 +1,7 @@
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type SpeechPoint, assetPath, readAssetSync, speechCurve } from './audio';
-import { runFfmpeg } from './ffmpeg';
+import { probeFps, runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureSource } from './media';
 import { HEIGHTS, createLimiter, isVideoId, makeTempDir } from './shared';
@@ -75,6 +75,13 @@ interface Logo {
   opacity: number;
 }
 
+// A punch-in: the picture zooms by `s` around the crop centre from t for d seconds (clip time).
+interface Punch {
+  t: number;
+  d: number;
+  s: number;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -94,6 +101,7 @@ export interface ExportRequest {
   logos?: Logo[];
   // A cover or thumbnail: one PNG of the frame at this time (absolute seconds) instead of a video.
   still?: number;
+  punches?: Punch[];
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -129,7 +137,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -176,6 +184,12 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     throw new ClipError('Invalid logo.', 400);
   }
   if (still !== undefined && !(finite(still) && still >= start && still <= end)) throw new ClipError('Invalid cover time.', 400);
+  if (
+    punches !== undefined &&
+    (!Array.isArray(punches) || punches.length > 60 || !punches.every((p) => [p?.t, p?.d, p?.s].every(finite) && p.t >= 0 && p.d > 0 && p.s >= 1 && p.s <= 2))
+  ) {
+    throw new ClipError('Invalid zooms.', 400);
+  }
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -192,6 +206,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     grade,
     logos,
     still,
+    punches: punches?.length ? punches : undefined,
     filename: (safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`).replace(/\.mp4$/, still === undefined ? '.mp4' : '.png'),
   };
 }
@@ -363,9 +378,19 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
   const x = keyframes ? track(keyframes, 'x', 'iw') : `iw*${crop.x.toFixed(5)}`;
   const y = keyframes ? track(keyframes, 'y', 'ih') : `ih*${crop.y.toFixed(5)}`;
 
+  // Punch-ins zoom the cropped picture around its centre, the way the preview shrinks the crop.
+  // zoompan's own scaler also brings it to the output size; it emits frames at the rate it is
+  // given, so that is the source's (or the chosen) rate.
+  // A still only needs the zoom in force at its own time.
+  const at = req.still === undefined ? null : req.still - req.start;
+  const punches = (req.punches ?? []).filter((p) => at === null || (at >= p.t && at < p.t + p.d));
+  const z = at === null ? `${punches.map((p) => `if(between(it,${p.t.toFixed(3)},${(p.t + p.d).toFixed(3)}),${p.s.toFixed(3)},`).join('')}1${')'.repeat(punches.length)}` : punches[0]?.s.toFixed(3);
+  const zoom = punches.length
+    ? `zoompan=z='${z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${output.width}x${output.height}:fps=${req.fps ?? (await probeFps(source))}`
+    : `scale=${output.width}:${output.height}:flags=lanczos`;
   const filters = [
     `crop=w=iw*${crop.w.toFixed(5)}:h=ih*${crop.h.toFixed(5)}:x='${x}':y='${y}'`,
-    `scale=${output.width}:${output.height}:flags=lanczos`,
+    zoom,
     'setsar=1',
     ...(req.fps ? [`fps=${req.fps}`] : []),
     ...(req.grade ? gradeFilters(req.grade) : []),

@@ -19,21 +19,32 @@ export function baseCrop({ output, zoom, center }, source) {
   };
 }
 
+// A punch-in shrinks the crop around its centre, the same picture ffmpeg's zoompan makes.
+function punched(crop, punches, t) {
+  const p = punches?.find((x) => t >= x.t && t < x.t + x.d);
+  if (!p) return crop;
+  return { x: crop.x + (crop.w * (1 - 1 / p.s)) / 2, y: crop.y + (crop.h * (1 - 1 / p.s)) / 2, w: crop.w / p.s, h: crop.h / p.s };
+}
+
 export function cropAt(state, source, seconds) {
   const crop = baseCrop(state, source);
-  const { keyframes } = state;
-  if (!keyframes?.length) return crop;
+  const { keyframes, punches } = state;
   const t = seconds - state.range.start;
+  if (!keyframes?.length) return punched(crop, punches, t);
   let i = keyframes.findIndex((k) => k.t > t);
   if (i === -1) i = keyframes.length;
   const a = keyframes[Math.max(0, i - 1)];
   const b = keyframes[Math.min(keyframes.length - 1, i)];
   const k = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0, 1) : 0;
-  return {
-    ...crop,
-    x: clamp(a.x + (b.x - a.x) * k, 0, 1 - crop.w),
-    y: clamp(a.y + (b.y - a.y) * k, 0, 1 - crop.h),
-  };
+  return punched(
+    {
+      ...crop,
+      x: clamp(a.x + (b.x - a.x) * k, 0, 1 - crop.w),
+      y: clamp(a.y + (b.y - a.y) * k, 0, 1 - crop.h),
+    },
+    punches,
+    t
+  );
 }
 
 export function createPreview({ store, video, root }) {

@@ -196,7 +196,18 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
           Snap to cuts
         </button>
         <p class="ed-hint">Moves the start and end onto the nearest scene cut within 3 seconds.</p>
-        <p data-f="snap-note" class="ed-note" hidden></p>`;
+        <p data-f="snap-note" class="ed-note" hidden></p>
+        <h3 class="ed-sub">Punch-in zoom</h3>
+        <div class="ed-fields ed-fields--row">
+          <label class="field"><span>Zoom</span><select data-f="punch-scale"><option value="1.1">110%</option><option value="1.15">115%</option><option value="1.2" selected>120%</option><option value="1.3">130%</option></select></label>
+          <label class="field"><span>Hold</span><select data-f="punch-hold"><option value="0.6">0.6 s</option><option value="1" selected>1 s</option><option value="1.5">1.5 s</option><option value="2.5">2.5 s</option></select></label>
+        </div>
+        <div class="ed-row">
+          <button data-f="punch-auto" class="btn btn--sm btn--ghost" type="button"><span class="spinner" aria-hidden="true"></span><span class="btn__label">On loud moments</span></button>
+          <button data-f="punch-add" class="btn btn--sm btn--ghost" type="button">At playhead</button>
+          <button data-f="punch-clear" class="btn btn--sm btn--ghost" type="button">Clear</button>
+        </div>
+        <p data-f="punch-note" class="ed-hint"></p>`;
 
       const f = (name) => panel.querySelector(`[data-f="${name}"]`);
       const presetsEl = panel.querySelector('.ed-presets');
@@ -345,9 +356,47 @@ export function registerFormat({ store, preview, video, duration, setRange }) {
         }
       });
 
+      const punchNote = f('punch-note');
+      const punchSettings = () => ({ s: Number(f('punch-scale').value), d: Number(f('punch-hold').value) });
+      const setPunches = (list) => store.set({ punches: list.sort((a, b) => a.t - b.t) });
+      f('punch-add').addEventListener('click', () => {
+        const { range, punches = [] } = state();
+        const t = Math.max(0, Math.round((video.currentTime - range.start) * 100) / 100);
+        const { s, d } = punchSettings();
+        setPunches([...punches.filter((p) => t + d <= p.t || t >= p.t + p.d), { t, d: Math.min(d, range.end - range.start - t), s }]);
+      });
+      f('punch-clear').addEventListener('click', () => setPunches([]));
+      f('punch-auto').addEventListener('click', async () => {
+        const btn = f('punch-auto');
+        const { range } = state();
+        btn.disabled = true;
+        btn.classList.add('is-busy');
+        try {
+          const response = await fetch(`/api/loud?v=${videoId}&start=${range.start}&end=${range.end}`);
+          const peaks = await response.json().catch(() => []);
+          if (!response.ok) throw new Error(peaks.error || 'Could not measure the loudness.');
+          const { s, d } = punchSettings();
+          const length = range.end - range.start;
+          setPunches(peaks.slice(0, Math.max(1, Math.round(length / 8))).map((p) => ({ t: p.t, d: Math.min(d, length - p.t), s })));
+          if (!peaks.length) punchNote.textContent = 'No moment stands out in loudness; add punch-ins at the playhead instead.';
+        } catch (error) {
+          punchNote.textContent = error.message;
+        } finally {
+          btn.disabled = false;
+          btn.classList.remove('is-busy');
+        }
+      });
+      const renderPunches = () => {
+        const n = state().punches?.length ?? 0;
+        punchNote.textContent = n ? `${n} punch-in${n === 1 ? '' : 's'} in this clip.` : 'Quick zooms that add energy on emphasis.';
+        f('punch-clear').disabled = !n;
+      };
+
       store.subscribe(render);
+      store.subscribe((next, prev) => next.punches !== prev.punches && renderPunches());
       preview.onSource(render);
       render();
+      renderPunches();
       syncReframeUi();
     },
   });

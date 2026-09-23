@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, listAssets, readAssetSync, speechCurve, uploadAsset, videoWaveform } from './audio';
+import { assetPath, isAssetId, assetWaveform, deleteAsset, importYoutubeAudio, listAssets, readAssetSync, speechCurve, uploadAsset, videoWaveform, loudMoments } from './audio';
 import { filmstrip } from './filmstrip';
 import { lutExists, lutPath, saveLut } from './luts';
 import { imageExists, imagePath, saveImage } from './images';
@@ -48,6 +48,21 @@ router.get('/api/waveform', async (req, res) => {
     if (isVideoId(v)) res.json(await videoWaveform(v));
     else if (isAssetId(asset)) res.json(await assetWaveform(asset));
     else res.status(400).json({ error: 'Pass a video id or an audio asset id.' });
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+router.get('/api/loud', async (req, res) => {
+  const { v } = req.query;
+  const start = Number(req.query.start);
+  const end = Number(req.query.end);
+  if (!isVideoId(v) || !(start >= 0) || !(end > start) || end - start > 600) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    res.json(await loudMoments(v, start, end));
   } catch (error) {
     fail(res, error);
   }
