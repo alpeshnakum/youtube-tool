@@ -13,6 +13,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/moments.css" />
   </head>
 
   <body>
@@ -221,6 +222,7 @@
               <h2 class="card__title">Highest replayed sections</h2>
               <p class="card__sub">Grouped from the raw heatmap, ranked by peak intensity</p>
             </div>
+            <button id="peaks-find" class="btn btn--ghost btn--sm" type="button">Find best moments</button>
           </header>
           <ol id="peaks" class="peaks"></ol>
         </article>
@@ -238,12 +240,29 @@
               streams and low-traffic videos have none. You can still pick any range to preview and
               download it as a clip or MP3.
             </p>
-            <button id="empty-trim" class="btn btn--ghost state__action" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16" /></svg>
-              Select a range
-            </button>
+            <div class="state__actions">
+              <button id="empty-find" class="btn btn--ghost" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+                Find best moments
+              </button>
+              <button id="empty-trim" class="btn btn--ghost" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16" /></svg>
+                Select a range
+              </button>
+            </div>
           </div>
         </div>
+
+        <article id="moments-block" class="card" hidden>
+          <header class="card__head">
+            <div>
+              <h2 class="card__title">Best moments</h2>
+              <p id="moments-sub" class="card__sub">Funny, useful, quotable and hook moments from comments, audio and captions</p>
+            </div>
+          </header>
+          <div id="moments-finder" class="moments-finder"></div>
+          <ol id="moments" class="peaks" hidden></ol>
+        </article>
       </section>
     </main>
 

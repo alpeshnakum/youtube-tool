@@ -7,7 +7,7 @@ export async function runJob(url, onUpdate, init) {
   while (state.status === 'running') {
     onUpdate(state);
     await new Promise((resolve) => setTimeout(resolve, 700));
-    const poll = await fetch(`/api/jobs/${state.id}`);
+    const poll = await fetch(`/api/jobs/${state.id}`, { signal: init?.signal });
     state = await poll.json().catch(() => ({}));
     if (!poll.ok) throw new Error(state.error || 'Request failed.');
   }

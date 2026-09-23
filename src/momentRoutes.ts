@@ -1,7 +1,10 @@
 import { Router } from 'express';
+import { captionsFor, findMoments, validateFind } from './finder';
+import { publicJob, startJob } from './jobs';
 import { type Peak, type Segment, ollamaStatus, suggestMoments } from './moments';
 import { findCuts } from './scenes';
 import { HEIGHTS, isVideoId } from './shared';
+import { toolStatus } from './whisper';
 import { ClipError } from './ytdlp';
 
 export const router = Router();
@@ -54,5 +57,25 @@ router.post('/api/moments/ai', async (req, res) => {
     if (abort.signal.aborted) return;
     const status = error instanceof ClipError ? error.status : 502;
     res.status(status).json({ error: error instanceof Error ? error.message : 'AI picks failed.' });
+  }
+});
+
+router.get('/api/moments/captions', async (req, res) => {
+  const videoId = req.query.v;
+  if (!isVideoId(videoId)) {
+    res.status(400).json({ error: 'Invalid video id.' });
+    return;
+  }
+  const [segments, tools] = await Promise.all([captionsFor(videoId).catch(() => null), toolStatus()]);
+  res.json({ youtube: Boolean(segments?.length), whisper: tools.whisper });
+});
+
+router.post('/api/moments/find', (req, res) => {
+  try {
+    const request = validateFind(req.body ?? {});
+    res.status(202).json(publicJob(startJob((control) => findMoments(request, control))));
+  } catch (error) {
+    const status = error instanceof ClipError ? error.status : 400;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Invalid moments request.' });
   }
 });

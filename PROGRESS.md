@@ -143,3 +143,31 @@ A read-only review agent audited everything; server-side findings fixed here, ed
   - "Loading video…" only happens in background tabs (Chrome defers media); loads within 3s of the tab showing — no change needed
 - ✅ Re-scan against the on-the-fly `/media` patch (fresh downloads): 0/281 one-second seeks fail at 360p and 1080p (disk still has 164/165 entries); auto reframe in the editor 4.1s per 30s range incl. the 210–240s stretch that used to fail; trim Preview via embed plays, forced `/api/preview` fallback plays 23.10s unmuted and seeks 0/40 failures over 200–240s (fallback takes ~20s to start when the 480p source isn't cached)
 - ⬜ Real touch input on a phone
+
+## Phase 7 — Quick fixes + moment finding without a heatmap — ✅ DONE 2026-09-23
+
+Three agents in parallel:
+
+| Owner | Files | Work |
+|---|---|---|
+| Quick fixes | `public/reframe.js`, reframe call in `public/editor.js`, `public/captions.js` | Face detection always on the 360p source (1080p reframe ~18s → target ~4s per 30s); Urdu (Lateef) runs scaled to match Hindi/Latin size in preview and export |
+| Signals | `src/signals.ts` | `collectSignals(videoId, {duration, transcript})` → comment timestamps (weighted by likes), caption reaction tags (laughter/applause/music), loudness peaks from cached audio, chapters |
+| Finder | `src/finder.ts`, `src/momentRoutes.ts`, `src/moments.ts`, `public/moments.*`, home page additions | `POST /api/moments/find` job: transcript (YouTube captions, optional whisper) + signals + scene cuts + heatmap peaks → candidate windows → optional batched Ollama rating → ranked Funny / Useful / Quotable / Hook picks with reasons; editor panel + **Find best moments** on the home page (esp. videos without a heatmap) |
+
+- ✅ Quick fixes verified: reframe with the editor at 1080p 19.4s → 3.9s per 30s (detection on 360p via `/api/source`, falls back to the current source; `runJob` now passes the abort signal to polling so Cancel stops the prep job). Urdu runs scaled ×1.7 (measured: Lateef letter bodies 23–27px vs Hind 42px at the same size → 39–46px), same ASS for preview and export, checked in JASSUB and a burned-in frame
+  - Caveat: 360p vs 1080p keyframes agree within 0.01 mostly, but weak (0.5–0.6 confidence) detections differ between resolutions and can move the crop for a stretch; two-line Urdu captions have ~1.26× line spacing
+- ✅ Signals verified (`src/signals.ts`; counts/timings only, no text printed):
+  - Comment fetch (500 top-level, `comment_sort=top`) is the slowest step: 4–34s; the real total count comes from `--print-to-file pre_process:%(comment_count)s`
+  - Timestamp mentions: comedy 12 min → 66 (41 "funny"), TED 20 min → 32, podcast 62 min → 56, music video → 8, 5k-view no-heatmap video → 0
+  - Reaction tags only in manual captions (TED: 35 laughter, 3 applause); auto captions carry none
+  - Loudness (ebur128 momentary, z ≥ 1.5 and ≥ 3 LU over the ±30s median): 0.7s per 10 min of cached audio, 3.7s per hour; flat on compressed music
+  - Signals agree across sources (comedy loudness peaks at 336/388s next to comment mentions at 334/388s; TED peak 206s next to applause 204s)
+  - Comments disabled / fetch failure → empty comments, loudness still returned; results cached per video (repeat 0–3 ms)
+  - Cancel stops waiting but lets a running comment/loudness fetch finish into the cache — deliberate, the next run reuses it instead of paying 15–30s again
+- ✅ Finder (`src/finder.ts`, `POST /api/moments/find` job → JSON `{picks:[{start,end,category,score,title,reason,signals}], transcriptSource, commentCount, usedAi}`; `GET /api/moments/captions` tells the UI whether to offer whisper):
+  - Per-second evidence from transcript, comment timestamps + labels, laughter/applause tags, loudness peaks, heatmap, chapter starts → 20/30/45/60s candidates scored per category (half general interest, half category-specific)
+  - Top 10 non-overlapping candidates rated by Ollama in **one** streamed request (0–10 per category + title + reason; 60% of the final score); edges snapped to sentence start/end, a scene cut just before the first word, and a trailing laugh/applause kept
+  - Timings (CPU under load): 20-min comedy 10–11s without AI / 83–98s with; 16-min TEDx (7.8k comments) 19–21s / 87–114s; 62s upload without captions via whisper 79s
+  - Quality (read, not quoted): comedy "funny" picks are setup → punchline → laugh; talk "useful" picks are the core explanations; titles distinct. Weak: 3B model's reasons are generic; without AI, useful/quotable lean on chapters and speech; music video no-AI picks skew "Useful"
+  - UI: home page **Find best moments** in the no-heatmap card (with "Transcribe if no captions (~N min)") and in the peaks header; cards → **Download** (trim dialog with the range) / **Edit** (editor); editor Moments panel with category chips; 390px layout fine, no console errors
+  - Not tested: long no-caption video through whisper, real phones; job not cancellable server-side

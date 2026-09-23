@@ -98,3 +98,132 @@
   font-size: 0.78rem;
   line-height: 1.4;
 }
+
+.moments__note {
+  margin: 10px 0 8px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.moment__cat {
+  margin-right: auto;
+}
+
+.moment__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.moment__tag {
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+/* ---------- finder controls (editor panel and home page) ---------- */
+
+.finder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.finder__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.finder__chip {
+  min-height: 30px;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: background 160ms var(--ease), color 160ms var(--ease), border-color 160ms var(--ease);
+}
+
+.finder__chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.finder__chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: rgba(255, 59, 92, 0.14);
+  color: var(--text);
+}
+
+.finder__chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.finder__opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.finder__note {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.finder__run {
+  max-width: 100%;
+}
+
+.finder__run .btn__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.moment__cat,
+.cat-badge {
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-cat='funny'].moment__cat,
+[data-cat='funny'].cat-badge {
+  background: rgba(255, 176, 62, 0.14);
+  color: #ffc56e;
+}
+
+[data-cat='useful'].moment__cat,
+[data-cat='useful'].cat-badge {
+  background: rgba(122, 162, 255, 0.14);
+  color: #b9ccff;
+}
+
+[data-cat='quotable'].moment__cat,
+[data-cat='quotable'].cat-badge {
+  background: rgba(176, 38, 255, 0.14);
+  color: #dcb4ff;
+}
+
+[data-cat='hook'].moment__cat,
+[data-cat='hook'].cat-badge {
+  background: rgba(255, 59, 92, 0.14);
+  color: #ff97a9;
+}

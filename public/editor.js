@@ -332,7 +332,7 @@ reframeBtn.addEventListener('click', async () => {
 
   try {
     const result = await autoReframe({
-      src: video.getAttribute('src'),
+      src: await detectionSource(label, controller.signal),
       start: range.start,
       end: range.end,
       crop: { w: crop.w, h: crop.h },
@@ -361,6 +361,26 @@ reframeBtn.addEventListener('click', async () => {
     label.textContent = 'Auto reframe';
   }
 });
+
+// Face positions are fractions of the frame, so detection runs on the 360p copy: seeking and
+// decoding 1080p costs ~4× as much for the same keyframes.
+async function detectionSource(label, signal) {
+  const current = video.getAttribute('src');
+  if (qualitySelect.value === '360') return current;
+  try {
+    await runJob(
+      `/api/source?v=${videoId}&height=360`,
+      ({ stage: name, progress }) => {
+        label.textContent = `${name} ${Math.round(progress * 100)}%`;
+      },
+      { signal }
+    );
+    return `/media/${videoId}/360.mp4`;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return current;
+  }
+}
 
 reframeCancel.addEventListener('click', () => {
   reframing?.abort();
@@ -737,6 +757,7 @@ async function init() {
   });
   mountMoments({
     panel: el('moments-panel'),
+    videoId,
     peaks: meta.peaks ?? [],
     duration: duration(),
     getTranscript: () => captions.getSegments(),

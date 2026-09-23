@@ -18,7 +18,9 @@ const FONTS = [
 // system fonts, so words in these scripts switch font explicitly when the style font lacks them.
 const SCRIPTS = [
   { id: 'deva', pattern: /[\u0900-\u097F]/, font: FONTS[7] },
-  { id: 'arab', pattern: /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/, font: FONTS[8] },
+  // Lateef's tall line metrics leave its letters small at a given size; 1.7× brings the letter
+  // bodies level with Hind's and close to Inter's x-height.
+  { id: 'arab', pattern: /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/, font: FONTS[8], scale: 1.7 },
   // YouTube captions mark lyrics with \u266A/\u266B, which only Inter has.
   { id: 'notes', pattern: /[\u266A\u266B]/, font: FONTS[2] },
 ];
@@ -136,10 +138,11 @@ function assTime(seconds) {
 
 const assText = (text) => text.replace(/\\/g, '\u29F5').replace(/\{/g, '(').replace(/\}/g, ')');
 
-function scriptFont(text, font) {
+function scriptFont(text, font, size) {
   const script = SCRIPTS.find((s) => !font.scripts.includes(s.id) && s.pattern.test(text));
   if (!script) return text;
-  return `{\\fn${script.font.name}\\b${script.font.bold}}${text}{\\fn${font.name}\\b${font.bold}}`;
+  const scaled = Math.round(size * (script.scale ?? 1));
+  return `{\\fn${script.font.name}\\b${script.font.bold}\\fs${scaled}}${text}{\\fn${font.name}\\b${font.bold}\\fs${size}}`;
 }
 
 // Word timings survive text edits only while the word count still matches; otherwise the
@@ -206,7 +209,7 @@ function buildAss(segments, style, range, output) {
     const start = Math.max(line.start, range.start);
     const end = Math.min(line.end, range.end);
     const ms = (t) => Math.max(0, Math.round((t - start) * 1000));
-    const words = line.words.map((w) => ({ ...w, text: scriptFont(assText(style.uppercase ? w.text.toLocaleUpperCase() : w.text), font) }));
+    const words = line.words.map((w) => ({ ...w, text: scriptFont(assText(style.uppercase ? w.text.toLocaleUpperCase() : w.text), font, fontSize) }));
 
     let tags = place;
     let body;

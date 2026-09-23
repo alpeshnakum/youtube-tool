@@ -52,15 +52,32 @@ export async function suggestMoments(
   count: number,
   signal?: AbortSignal
 ): Promise<Pick[]> {
-  const body = {
-    model: OLLAMA_MODEL,
-    stream: false,
-    format: PICKS_SCHEMA,
-    options: { temperature: 0.3, num_ctx: 8192 },
-    messages: [
+  const parsed = await ollamaJson(
+    [
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: userPrompt(duration, transcript, peaks, count) },
     ],
+    PICKS_SCHEMA,
+    signal
+  );
+  const raw = Array.isArray(parsed) ? parsed : (parsed as { picks?: unknown })?.picks;
+  if (!Array.isArray(raw)) throw new ClipError('The AI model answered without picks. Try again.');
+  return cleanPicks(raw, duration, count);
+}
+
+// With onText the answer streams in, so callers can show progress through a long generation.
+export async function ollamaJson(
+  messages: { role: string; content: string }[],
+  format: object,
+  signal?: AbortSignal,
+  onText?: (text: string) => void
+): Promise<unknown> {
+  const body = {
+    model: OLLAMA_MODEL,
+    stream: Boolean(onText),
+    format,
+    options: { temperature: 0.3, num_ctx: 8192 },
+    messages,
   };
 
   let response: Response;
@@ -77,8 +94,8 @@ export async function suggestMoments(
     throw new ClipError(`Ollama is not running at ${OLLAMA_URL}. Start it, or run scripts/setup-ai.sh.`, 503);
   }
 
-  const data = (await response.json().catch(() => ({}))) as { error?: string; message?: { content?: string } };
   if (!response.ok) {
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
     const missing = response.status === 404 && /not found/i.test(data.error ?? '');
     throw new ClipError(
       missing ? `Model ${OLLAMA_MODEL} is not pulled. Run scripts/setup-ai.sh.` : `Ollama: ${data.error ?? response.statusText}`,
@@ -86,15 +103,37 @@ export async function suggestMoments(
     );
   }
 
-  let parsed: unknown;
+  let content = '';
   try {
-    parsed = JSON.parse(data.message?.content ?? '');
+    if (onText && response.body) {
+      let buffer = '';
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const part = JSON.parse(line) as { error?: string; message?: { content?: string } };
+          if (part.error) throw new ClipError(`Ollama: ${part.error}`);
+          content += part.message?.content ?? '';
+        }
+        onText(content);
+      }
+    } else {
+      content = ((await response.json().catch(() => ({}))) as { message?: { content?: string } }).message?.content ?? '';
+    }
+  } catch (error) {
+    if (error instanceof ClipError) throw error;
+    if (error instanceof Error && error.name === 'TimeoutError') throw new ClipError('The AI model took too long to answer.', 504);
+    if (signal?.aborted) throw new ClipError('Cancelled.', 499);
+    throw new ClipError('The AI model stopped answering. Try again.');
+  }
+
+  try {
+    return JSON.parse(content);
   } catch {
     throw new ClipError('The AI model answered with invalid JSON. Try again.');
   }
-  const raw = Array.isArray(parsed) ? parsed : (parsed as { picks?: unknown })?.picks;
-  if (!Array.isArray(raw)) throw new ClipError('The AI model answered without picks. Try again.');
-  return cleanPicks(raw, duration, count);
 }
 
 const SYSTEM_PROMPT = `You find the best moments in a long video to cut into short vertical clips (YouTube Shorts, Reels, TikTok).

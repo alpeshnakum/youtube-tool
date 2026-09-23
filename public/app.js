@@ -1,6 +1,7 @@
 import { PAD_BOTTOM, PAD_TOP, curve, drawMiniHeat, gradient, heatPoints, ramp } from './heat.js';
 import { formatTime, parseTime } from './time.js';
 import { runJob, saveJobFile } from './jobs.js';
+import { CATEGORIES, mountFinder, sourceNote } from './moments.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -40,6 +41,12 @@ const peaksBlock = el('peaks-block');
 const peaksEl = el('peaks');
 const emptyEl = el('empty');
 const emptyTrim = el('empty-trim');
+const emptyFind = el('empty-find');
+const peaksFind = el('peaks-find');
+const momentsBlock = el('moments-block');
+const momentsSub = el('moments-sub');
+const momentsFinder = el('moments-finder');
+const momentsEl = el('moments');
 const axisEl = el('axis');
 const canvas = el('chart');
 const chartWrap = el('chart-wrap');
@@ -261,6 +268,89 @@ function renderPeaks() {
     peaksEl.appendChild(li);
   });
 }
+
+/* ---------- best moments ---------- */
+
+let finder = null;
+
+function resetMoments() {
+  finder = null;
+  momentsBlock.hidden = true;
+  momentsFinder.innerHTML = '';
+  momentsEl.innerHTML = '';
+  momentsEl.hidden = true;
+  momentsSub.textContent = 'Funny, useful, quotable and hook moments from comments, audio and captions';
+}
+
+function renderMoments(result) {
+  momentsEl.innerHTML = '';
+  momentsSub.textContent = result.picks.length
+    ? sourceNote(result)
+    : 'No clear moments found. Try more types, or transcribe the video.';
+
+  result.picks.forEach((pick, i) => {
+    const li = document.createElement('li');
+    const row = document.createElement('div');
+    row.className = 'peak';
+    row.innerHTML = `
+      <span class="peak__rank">${i + 1}</span>
+      <span class="peak__range">${formatTime(pick.start)} – ${formatTime(pick.end)}</span>
+      <span class="peak__info">
+        <span class="cat-badge" data-cat="${pick.category}">${CATEGORIES[pick.category]}</span>
+        <span class="peak__title"></span>
+      </span>
+      <span class="peak__score">${pick.score}</span>
+      <span class="peak__actions">
+        <button type="button" class="peak__btn peak__btn--edit" data-act="edit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
+          <span>Edit</span>
+        </button>
+        <button type="button" class="peak__btn peak__btn--dl" data-act="download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></svg>
+          <span>Download</span>
+        </button>
+      </span>
+    `;
+    row.querySelector('.peak__title').textContent = pick.title;
+    row.title = [pick.reason, pick.signals.join(' · ')].filter(Boolean).join('\n');
+
+    const label = `${formatTime(pick.start)} to ${formatTime(pick.end)}`;
+    const editBtn = row.querySelector('[data-act="edit"]');
+    const dlBtn = row.querySelector('[data-act="download"]');
+    editBtn.setAttribute('aria-label', `Edit the clip from ${label}`);
+    dlBtn.setAttribute('aria-label', `Download the clip from ${label}`);
+    editBtn.addEventListener('click', () => {
+      const params = new URLSearchParams({ v: data.videoId, start: String(pick.start), end: String(pick.end) });
+      location.href = `/editor.html?${params}`;
+    });
+    dlBtn.addEventListener('click', () => openTrimmer({ startSeconds: pick.start, endSeconds: pick.end }, i + 1));
+
+    li.appendChild(row);
+    momentsEl.appendChild(li);
+  });
+  momentsEl.hidden = result.picks.length === 0;
+}
+
+function findMoments() {
+  momentsBlock.hidden = false;
+  if (!finder) {
+    const videoId = data.videoId;
+    finder = mountFinder({
+      root: momentsFinder,
+      videoId,
+      duration: data.durationSeconds,
+      onResult: (result) => data?.videoId === videoId && renderMoments(result),
+      onError: (error) => {
+        if (data?.videoId === videoId) momentsSub.textContent = error.message;
+      },
+    });
+  }
+  momentsBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  finder.run();
+}
+
+emptyFind.addEventListener('click', findMoments);
+peaksFind.addEventListener('click', findMoments);
 
 /* ---------- trim modal ---------- */
 
@@ -733,6 +823,9 @@ function render() {
   emptyEl.hidden = hasHeatmap;
   emptyTrim.hidden = data.isLive || !data.durationSeconds;
   downloadVideo.hidden = emptyTrim.hidden;
+  emptyFind.hidden = emptyTrim.hidden;
+  peaksFind.hidden = emptyTrim.hidden;
+  resetMoments();
 
   if (hasHeatmap) {
     const top = data.heatmap.reduce((a, b) => (b.intensity > a.intensity ? b : a));
