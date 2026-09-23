@@ -2,7 +2,7 @@ import { newId, same } from './util.js';
 
 const VERSION = 1;
 const SAVE_DELAY = 500;
-const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio'];
+const CONTENT = ['range', 'aspect', 'output', 'zoom', 'center', 'keyframes', 'captions', 'texts', 'audio', 'meta'];
 const PREFS = ['quality', 'view', 'phoneUi'];
 const KEYS = [...CONTENT, ...PREFS];
 
@@ -33,6 +33,8 @@ function sanitize(saved, defaults) {
     segments: listOf(captions.segments, validSegment),
   };
   state.texts = listOf(state.texts, validText);
+  const meta = isObject(state.meta) ? state.meta : {};
+  state.meta = Object.fromEntries(Object.entries(defaults.meta).map(([key, value]) => [key, typeof meta[key] === 'string' ? meta[key] : value]));
   const audio = isObject(state.audio) ? state.audio : {};
   state.audio = {
     original: { ...defaults.audio.original, ...(isObject(audio.original) && audio.original) },

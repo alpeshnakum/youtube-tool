@@ -239,3 +239,47 @@ function seconds(value: unknown): number {
   if (parts.length > 3 || parts.some((n) => !Number.isFinite(n))) return NaN;
   return parts.reduce((total, n) => total * 60 + n, 0);
 }
+
+export interface ClipMeta {
+  title: string;
+  description: string;
+  hashtags: string[];
+}
+
+const META_PROMPT = `You write the upload text for one short vertical clip (YouTube Shorts, Reels, TikTok) cut from a longer video.
+Title: at most 60 characters, a hook that makes people want to watch, true to what is said; no quotes, no hashtags.
+Description: one or two sentences, at most 200 characters, saying what the viewer gets from the clip.
+Hashtags: 3 to 6, lowercase, no spaces, specific to the topic first, then broad ones; each starts with #.
+Write in the language of the transcript.`;
+
+const META_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', maxLength: 80 },
+    description: { type: 'string', maxLength: 260 },
+    hashtags: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+  },
+  required: ['title', 'description', 'hashtags'],
+};
+
+const META_CHARS = 3000;
+
+export async function clipMeta(videoTitle: string, text: string, signal?: AbortSignal): Promise<ClipMeta> {
+  const transcript = text.length > META_CHARS ? `${text.slice(0, META_CHARS / 2)} … ${text.slice(-META_CHARS / 2)}` : text;
+  const parsed = (await ollamaJson(
+    [
+      { role: 'system', content: META_PROMPT },
+      { role: 'user', content: `Full video: ${videoTitle || 'unknown'}\n\nClip transcript:\n${transcript}` },
+    ],
+    META_SCHEMA,
+    signal
+  )) as Partial<Record<keyof ClipMeta, unknown>>;
+  const hashtags = (Array.isArray(parsed.hashtags) ? parsed.hashtags : [])
+    .map((tag) => `#${String(tag).toLowerCase().replace(/[^\p{L}\p{N}_]/gu, '')}`)
+    .filter((tag) => tag.length > 1);
+  return {
+    title: String(parsed.title ?? '').replace(/#\S+/g, '').replace(/^["“']|["”']$/g, '').trim().slice(0, 100),
+    description: String(parsed.description ?? '').trim().slice(0, 300),
+    hashtags: [...new Set(hashtags)].slice(0, 8),
+  };
+}

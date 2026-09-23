@@ -10,6 +10,7 @@ import { mountPhone } from './editor/phone.js';
 import { openProject, mountProject } from './editor/project.js';
 import { registerAudio } from './editor/audio.js';
 import { registerText } from './editor/text.js';
+import { EMPTY_META, registerPublish } from './editor/publish.js';
 import { clamp } from './editor/util.js';
 
 const el = (id) => document.getElementById(id);
@@ -78,6 +79,7 @@ async function init() {
       keyframes: null,
       captions: { segments: [], style: {}, applyToAll: true },
       texts: [],
+      meta: EMPTY_META,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
       view: 'basic',
@@ -159,6 +161,7 @@ async function init() {
   const format = registerFormat({ store, preview, video, duration, setRange });
   registerAudio();
   registerText();
+  registerPublish();
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });
 

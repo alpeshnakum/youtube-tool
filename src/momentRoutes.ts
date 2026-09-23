@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { captionsFor, findMoments, validateFind } from './finder';
 import { publicJob, startJob } from './jobs';
-import { type Peak, type Segment, ollamaStatus, suggestMoments } from './moments';
+import { type Peak, type Segment, clipMeta, ollamaStatus, suggestMoments } from './moments';
 import { findCuts } from './scenes';
 import { HEIGHTS, isVideoId } from './shared';
 import { toolStatus } from './whisper';
+import { fetchHeatmap } from './youtube';
 import { ClipError } from './ytdlp';
 
 export const router = Router();
@@ -57,6 +58,37 @@ router.post('/api/moments/ai', async (req, res) => {
     if (abort.signal.aborted) return;
     const status = error instanceof ClipError ? error.status : 502;
     res.status(status).json({ error: error instanceof Error ? error.message : 'AI picks failed.' });
+  }
+});
+
+// Upload text for one clip. The page sends the clip's captions when it has them; otherwise the
+// video's YouTube captions are used.
+router.post('/api/moments/meta', async (req, res) => {
+  const { videoId, start, end, transcript } = req.body ?? {};
+  if (!isVideoId(videoId) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || (transcript !== undefined && !Array.isArray(transcript))) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const abort = new AbortController();
+  res.on('close', () => abort.abort());
+  try {
+    const lines: Segment[] = transcript ?? (await captionsFor(videoId).catch(() => null)) ?? [];
+    const text = lines
+      .filter((s) => s && Number.isFinite(s.start) && Number.isFinite(s.end) && typeof s.text === 'string' && s.end > start && s.start < end)
+      .map((s) => s.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) {
+      res.status(400).json({ error: 'This clip has no captions to write from. Load or transcribe captions first.' });
+      return;
+    }
+    const title = await fetchHeatmap(videoId).then((m) => m.title, () => '');
+    res.json(await clipMeta(title, text, abort.signal));
+  } catch (error) {
+    if (abort.signal.aborted) return;
+    const status = error instanceof ClipError ? error.status : 502;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'Could not write the text.' });
   }
 });
 

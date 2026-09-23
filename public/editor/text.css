@@ -366,3 +366,31 @@
 .tx-box-row {
   margin-top: 18px;
 }
+
+.pb-actions {
+  margin: 0 0 10px;
+}
+
+.pb-field {
+  margin-top: 14px;
+}
+
+.pb-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--faint);
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.pb-input {
+  min-height: 0;
+}
+
+.pb-copy-all {
+  width: 100%;
+  margin-top: 16px;
+}
