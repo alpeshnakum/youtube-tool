@@ -172,6 +172,10 @@ export function createPreview({ store, video, root }) {
   function tick() {
     const { start, end } = range();
     if (!video.paused) {
+      // Jump cuts: playback steps over the removed stretches, like the export.
+      const t = video.currentTime - start;
+      const cut = state().cuts?.find((c) => t >= c.start && t < c.end - 0.02);
+      if (cut) video.currentTime = start + cut.end;
       if (video.currentTime >= end || video.ended) {
         video.currentTime = start;
         if (!preview.loop) video.pause();

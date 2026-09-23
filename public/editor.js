@@ -17,6 +17,7 @@ import { mountShortcuts } from './editor/shortcuts.js';
 import { createBatch } from './editor/batch.js';
 import { DEFAULT_COLOR, registerColor } from './editor/color.js';
 import { registerStickers } from './editor/stickers.js';
+import { registerCuts } from './editor/cuts.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -90,6 +91,7 @@ async function init() {
       color: DEFAULT_COLOR,
       punches: [],
       stickers: [],
+      cuts: [],
       watermark: DEFAULT_WATERMARK,
       audio: { original: { volumeDb: 0, muted: false }, tracks: [] },
       selection: { type: null, id: null },
@@ -178,6 +180,7 @@ async function init() {
   registerPublish();
   registerOverlays({ preview });
   registerStickers({ preview });
+  registerCuts();
   registerExportHook(registerColor({ preview }));
 
   mountShell({ layout: el('editor'), rail: el('rail'), panels: el('tools'), inspector: el('inspector'), ctx, initialTool: 'format' });
@@ -249,6 +252,7 @@ async function init() {
     };
     if (state.keyframes) body.keyframes = state.keyframes;
     if (state.punches.length) body.punches = state.punches;
+    if (state.cuts.length) body.cuts = state.cuts;
     const ass = captions?.assForExport();
     if (ass) body.ass = ass;
 

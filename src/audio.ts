@@ -299,3 +299,38 @@ export async function loudMoments(videoId: string, start: number, end: number): 
   for (const p of peaks.sort((a, b) => b.lu - a.lu)) if (kept.every((k) => Math.abs(k.t - p.t) >= 4)) kept.push(p);
   return kept.map((p) => ({ t: Math.round(p.t * 100) / 100, lu: Math.round(p.lu * 10) / 10 }));
 }
+
+// Pauses in the clip's speech for jump cuts: stretches at least `min` seconds long and 30 dB under
+// the clip's loudest moments (silencedetect's noise floor, set per clip so quiet and loud videos
+// behave alike), clip-relative, each shrunk by a little padding so words keep their edges.
+export async function silences(videoId: string, start: number, end: number, min: number): Promise<{ start: number; end: number }[]> {
+  const audio = await ensureAudio(videoId);
+  let peak = -Infinity;
+  await runFfmpeg(['-ss', String(start), '-to', String(end), '-i', audio, '-vn', '-af', 'astats=measure_overall=Peak_level:measure_perchannel=none', '-f', 'null', '-'], {
+    timeoutMs: 5 * 60_000,
+    onStderr: (text) => {
+      const match = /Peak level dB: (-?[\d.]+)/.exec(text);
+      if (match) peak = Number(match[1]);
+    },
+  });
+  const floor = Math.max(-60, (Number.isFinite(peak) ? peak : 0) - 30);
+  const found: { start: number; end: number }[] = [];
+  let open: number | null = null;
+  await runFfmpeg(['-ss', String(start), '-to', String(end), '-i', audio, '-vn', '-af', `silencedetect=noise=${floor.toFixed(1)}dB:d=${min}`, '-f', 'null', '-'], {
+    timeoutMs: 5 * 60_000,
+    onStderr: (text) => {
+      for (const match of text.matchAll(/silence_(start|end): (-?[\d.]+)/g)) {
+        if (match[1] === 'start') open = Math.max(0, Number(match[2]));
+        else if (open !== null) {
+          found.push({ start: open, end: Number(match[2]) });
+          open = null;
+        }
+      }
+    },
+  });
+  if (open !== null) found.push({ start: open, end: end - start });
+  const PAD = 0.12;
+  return found
+    .map((s) => ({ start: Math.round((s.start + PAD) * 100) / 100, end: Math.round((s.end - PAD) * 100) / 100 }))
+    .filter((s) => s.end - s.start >= 0.2);
+}

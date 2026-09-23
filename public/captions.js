@@ -908,6 +908,8 @@ export function mountCaptions(panel, ctx) {
     // The same ASS for another version of the state (a batch clip with its own range).
     assFor: (state) => buildAss(state, layers),
     getSegments: () => caps().segments.map(({ start, end, text }) => ({ start, end, text })),
+    // Every word with its timing (estimated from word lengths where the captions have none).
+    getWords: () => caps().segments.flatMap((s) => wordsOf(s)),
     addAssLayer(getLayer) {
       layers.push(getLayer);
       refresh();

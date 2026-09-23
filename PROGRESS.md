@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 3 item 24 (jump cuts)
+**Next up:** Tier 3 item 25 (active speaker + split-screen)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -307,7 +307,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 23. Editor header **Projects** menu: this video's projects (Publish title or clip times, saved time, current marked), click to open, Delete with a second click to confirm (deleting the open one starts a new project), **New project from this section** (`&new`, dropped from the URL once used so a reload reopens it). Home page video card: **Continue editing** chips (up to 6, newest first). Verified headless: two projects on one section, reload keeps the second, list shows both, delete, home chip opens the right `p`. Note: the home page moves from a bare IP to `<ip>.nip.io`, a different origin with its own storage, so open the app as `localhost` (phones use nip.io for both pages)
 
 ### Tier 3
-- ⬜ 24. Jump cuts
+- ✅ 24. **Cuts** tool (`public/editor/cuts.js`, rail order 12) + *Cuts* timeline track (drag to adjust, Delete brings one back): *Remove pauses* over 0.4 / 0.6 / 1 s (`GET /api/silences`: silencedetect with the floor 30 dB under the clip's peak, 0.12 s padding kept), *Remove “um” and “uh”* (filler words in the caption word timings), and **edit by text** — the clip's words as buttons: click cuts a word, click again keeps it, Shift-click cuts a run. Saved as `cuts:[{start,end}]` (clip time, merged). Preview steps over cut stretches while playing. Export lays everything out on the clip timeline, then trims the kept stretches from the finished picture *and* mix in pairs and joins them with one `concat` (video `select` drifts a frame per cut; `aselect` passes every frame in ffmpeg 8.0). Captions, texts, stickers and music are cut along with the picture. Verified: 38 cuts → video 17.44 s / audio 17.46 s (expected 17.46) in 4 s; headless: 3 pauses + 1 word = 4 cuts (2.92 s), preview never plays inside a cut, export 27.12 / 27.13 s vs 27.08 expected
 - ⬜ 25. Active speaker + split-screen
 - ⬜ 26. Speaker diarization
 - ⬜ 27. Voiceover / dubbing (TTS)

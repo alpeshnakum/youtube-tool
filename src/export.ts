@@ -92,6 +92,12 @@ interface Punch {
   s: number;
 }
 
+// A stretch removed from the finished clip (clip time), for jump cuts.
+interface Cut {
+  start: number;
+  end: number;
+}
+
 export interface ExportRequest {
   videoId: string;
   height: number;
@@ -112,6 +118,7 @@ export interface ExportRequest {
   // A cover or thumbnail: one PNG of the frame at this time (absolute seconds) instead of a video.
   still?: number;
   punches?: Punch[];
+  cuts?: Cut[];
 }
 
 const fraction = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -154,7 +161,7 @@ function validateAudio(audio: Partial<AudioMix>): AudioMix {
 }
 
 export function validateExport(body: Partial<ExportRequest>): ExportRequest {
-  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches } = body;
+  const { videoId, height, start, end, crop, keyframes, output, ass, audio, normalize = true, quality = 'standard', fps = null, filename, grade, logos, still, punches, cuts } = body;
   if (!isVideoId(videoId)) throw new ClipError('Invalid video id.', 400);
   if (!HEIGHTS.includes(Number(height ?? 1080))) throw new ClipError('Invalid quality.', 400);
   if (typeof start !== 'number' || typeof end !== 'number' || !(start >= 0) || !(end > start)) {
@@ -216,6 +223,13 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
   ) {
     throw new ClipError('Invalid zooms.', 400);
   }
+  const length = end - start;
+  if (
+    cuts !== undefined &&
+    (!Array.isArray(cuts) || cuts.length > 2000 || !cuts.every((c) => [c?.start, c?.end].every(finite) && c.start >= 0 && c.end > c.start && c.start < length))
+  ) {
+    throw new ClipError('Invalid cuts.', 400);
+  }
   return {
     videoId,
     height: Number(height ?? 1080),
@@ -233,6 +247,7 @@ export function validateExport(body: Partial<ExportRequest>): ExportRequest {
     logos,
     still,
     punches: punches?.length ? punches : undefined,
+    cuts: cuts?.length ? mergeCuts(cuts, length) : undefined,
     filename: (safeFilename(filename) ?? `${videoId}_${output.width}x${output.height}.mp4`).replace(/\.mp4$/, still === undefined ? '.mp4' : '.png'),
   };
 }
@@ -277,6 +292,30 @@ function track(keyframes: Keyframe[], axis: 'x' | 'y', size: 'iw' | 'ih'): strin
 // noise down ~23 dB and kept the speech level, where afftdn managed 5 dB; it runs ~10× real time
 // and delays the sound by 8 ms.
 export const CLEAN_VOICE = 'highpass=f=80,anlmdn=s=7:p=0.002:r=0.006';
+
+// Sorted, overlapping or touching cuts joined, clamped to the clip.
+function mergeCuts(cuts: Cut[], length: number): Cut[] {
+  const merged: Cut[] = [];
+  for (const c of [...cuts].sort((a, b) => a.start - b.start)) {
+    const cut = { start: Math.max(0, c.start), end: Math.min(length, c.end) };
+    const last = merged.at(-1);
+    if (last && cut.start <= last.end + 0.01) last.end = Math.max(last.end, cut.end);
+    else if (cut.end > cut.start) merged.push(cut);
+  }
+  return merged;
+}
+
+// What is left of the clip between the cuts.
+function keptSpans(cuts: Cut[], length: number): Cut[] {
+  const kept: Cut[] = [];
+  let from = 0;
+  for (const c of cuts) {
+    if (c.start > from) kept.push({ start: from, end: c.start });
+    from = Math.max(from, c.end);
+  }
+  if (from < length) kept.push({ start: from, end: length });
+  return kept.filter((k) => k.end - k.start > 0.01);
+}
 
 // Ducked gain over clip time t: piecewise linear through the speech points, split as a balanced
 // if() tree like the reframe track.
@@ -458,7 +497,11 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
       const when = l.start === undefined || still ? '' : `:enable='between(t,${l.start.toFixed(3)},${l.end!.toFixed(3)})'`;
       video.push(`[p${i}][l${i}]overlay=x=${Math.round(l.x)}:y=${Math.round(l.y)}:eval=init${when}[p${i + 1}]`);
     });
-    video.push(`[p${logos.length}]${subtitles || 'null'}[v]`);
+    // Jump cuts come last: everything above is laid out on the clip's own timeline, then the
+    // stretches between the cuts are trimmed out of the finished picture and mix and joined.
+    const cuts = still ? [] : (req.cuts ?? []);
+    const kept = cuts.length ? keptSpans(cuts, req.end - req.start) : [];
+    video.push(`[p${logos.length}]${subtitles || 'null'}[${kept.length ? 'vfull' : 'v'}]`);
 
     if (still) {
       const filterFile = path.join(tempDir, 'filter.txt');
@@ -480,7 +523,22 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
 
     // Long reframe expressions go through a file: one argv string is capped at 128 KB on Linux.
     const filterFile = path.join(tempDir, 'filter.txt');
-    await writeFile(filterFile, `${video.join(';')};${mix};[mix]${level}[a]`);
+    // Picture and sound are trimmed in pairs and joined by one concat, so rounding to whole frames
+    // never adds up across many cuts (select/aselect would drift, and aselect passes every frame
+    // in ffmpeg 8.0).
+    const n = kept.length;
+    const cutGraph = n
+      ? [
+          `[vfull]split=${n}${kept.map((_, i) => `[vs${i}]`).join('')}`,
+          `[afull]asplit=${n}${kept.map((_, i) => `[as${i}]`).join('')}`,
+          ...kept.flatMap((k, i) => [
+            `[vs${i}]trim=start=${k.start.toFixed(3)}:end=${k.end.toFixed(3)},setpts=PTS-STARTPTS[vk${i}]`,
+            `[as${i}]atrim=start=${k.start.toFixed(3)}:end=${k.end.toFixed(3)},asetpts=PTS-STARTPTS[ak${i}]`,
+          ]),
+          `${kept.map((_, i) => `[vk${i}][ak${i}]`).join('')}concat=n=${n}:v=1:a=1[v][a]`,
+        ].join(';')
+      : '';
+    await writeFile(filterFile, `${video.join(';')};${mix};[mix]${level}[${n ? 'afull' : 'a'}]${n ? `;${cutGraph}` : ''}`);
 
     const { filename } = req;
     const file = path.join(tempDir, 'export.mp4');
@@ -495,7 +553,7 @@ async function render(req: ExportRequest, control: JobControl): Promise<JobResul
         '-movflags', '+faststart',
         file,
       ],
-      { durationSeconds: length, onProgress: control.progress, signal: control.signal }
+      { durationSeconds: length - cuts.reduce((sum, c) => sum + c.end - c.start, 0), onProgress: control.progress, signal: control.signal }
     );
     return { file, filename, tempDir };
   } catch (error) {
