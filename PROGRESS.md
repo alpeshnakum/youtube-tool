@@ -269,7 +269,7 @@ Unattended run: every item implemented, tested in the running app (headless Chro
 puppeteer-core outside the repo, curl, real ffmpeg exports), one commit each, pushed. Anything that
 cannot be made to work is listed with the reason instead of committed.
 
-**Next up:** Tier 1 item 5 (SponsorBlock)
+**Next up:** Tier 1 item 6 (progress bar overlay)
 
 ### Bugs
 - ✅ 1. New section of the same video carried old captions/texts/music — projects are now stored per id (`project:<videoId>:<id>`, id in the URL as `p`); a section reopens the project it was opened from, a new section starts a fresh project that inherits only format, quality, view and caption style. Verified headless: A (text + 1:1) → B empty with 1:1 → A text back, same id
@@ -284,7 +284,7 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ 2. **SRT** / **VTT** buttons in the captions panel header download the clip's captions (times relative to the clip start, cut to the clip; `public/editor/subtitles.js`). Whisper transcripts are kept in `data/cache/transcripts/` (key: video, range, language, vocals) and YouTube captions in `data/cache/captions/` (24 h). Verified headless: 8 cues in a 30 s clip, 0–30 s, SRT comma / VTT dot millis, header fits; same 20 s transcription 13.9 s → 0.10 s, and 0.06 s after a server restart
 - ✅ 3. **Publish** tool (`public/editor/publish.js`): *Write title & hashtags* → `POST /api/moments/meta {videoId,start,end,transcript?}` (the clip's captions, else the video's YouTube captions, plus the video title) → Ollama JSON `{title ≤60 chars, description ≤200, 3–6 hashtags}`, cleaned server-side; editable fields saved with the project (`meta`), Copy per field and Copy all (clipboard fallback for LAN http), Cancel. Verified headless: 35 s TEDx clip → sensible title/description/6 tags, edit survives reload; warm model 6 s per request (first one after model load ~100 s on CPU)
 - ✅ 4. Whisper only emits non-speech tags when its context already has some, so it now runs with `--prompt "(Laughter) So, as I said... (Applause)"`; tags (also multi-token and `*laughs*`) go to `Transcript.reactions`, not the captions, and the finder merges them into its lines for the laughter/applause signals and edge snapping. Verified: Ken Robinson 20–130 s → (Music) 20, (Applause) 22, (Laughter) 37/85/92/97/108/113 vs manual captions 37.3/85.9/92.1/108.9/112.7; 0 tags in the 36 caption lines; `collectSignals` turns them into laughter/applause signals; a Hindi interview transcribes identically with and without the prompt
-- ⬜ 5. SponsorBlock
+- ✅ 5. SponsorBlock (`src/sponsorblock.ts`, sha256 4-char prefix API so the video id never leaves the machine, cached 24 h): the finder drops windows and picks with >2 s of sponsor / self-promo / interaction / intro / outro, and `poi_highlight` becomes a seed plus an interest feature (tag "viewer highlight", title/reason fallbacks). Network failure → no segments. Verified: `EC-guiNsZ4Y` highlight 143.2 s → top pick 89–152 s tagged *viewer highlight*; `dytUxaBbrRA` sponsor 1.2–11.9 s → none of 8 picks overlaps it
 - ⬜ 6. Progress bar overlay
 - ⬜ 7. Hook text template
 - ⬜ 8. Keyboard shortcuts + help sheet

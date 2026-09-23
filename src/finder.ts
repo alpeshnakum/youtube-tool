@@ -8,6 +8,7 @@ import { ollamaJson, ollamaStatus } from './moments';
 import { findCuts } from './scenes';
 import { HEIGHTS, MAX_CLIP, MIN_CLIP, isVideoId, makeTempDir } from './shared';
 import { type Chapter, type Signal, type Signals, collectSignals } from './signals';
+import { type SponsorSegments, sponsorSegments } from './sponsorblock';
 import { transcribe } from './whisper';
 import { fetchHeatmap } from './youtube';
 import { ClipError, throwIfCancelled } from './ytdlp';
@@ -65,12 +66,13 @@ type Feature =
   | 'music'
   | 'speech'
   | 'chapter'
-  | 'question';
+  | 'question'
+  | 'highlight';
 
 // A window's signal score per category is half general interest (the same for every category)
 // and half the features that tell the categories apart, each 0–1. Music counts against the
 // spoken ones.
-const INTEREST: Partial<Record<Feature, number>> = { heat: 0.45, comments: 0.35, loudness: 0.2 };
+const INTEREST: Partial<Record<Feature, number>> = { heat: 0.45, comments: 0.35, loudness: 0.2, highlight: 0.4 };
 const WEIGHTS: Record<Category, Partial<Record<Feature, number>>> = {
   funny: { laughter: 0.65, commentsFunny: 0.35 },
   useful: { chapter: 0.25, commentsUseful: 0.75, music: -0.3 },
@@ -143,6 +145,7 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   const { videoId, duration } = req;
   const heatmap = fetchHeatmap(videoId).then((r) => r.heatmap, () => []);
   const cutSource = pickCutSource(videoId, duration, control.signal);
+  const sponsor = sponsorSegments(videoId);
   const ai = ollamaStatus();
 
   control.stage('Reading captions');
@@ -177,9 +180,10 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   throwIfCancelled(control.signal);
   control.stage('Scoring moments');
   const points = await heatmap;
-  const tracks = buildTracks(duration, signals, points, segments);
+  const skips = await sponsor;
+  const tracks = buildTracks(duration, signals, points, segments, skips);
   const peaks = findPeaks(points, 8);
-  const candidates = pickCandidates(duration, tracks, signals.chapters, segments, req.categories);
+  const candidates = pickCandidates(duration, tracks, signals.chapters, segments, req.categories, skips);
 
   let usedAi = false;
   if (segments.length && candidates.length && (await ai).available) {
@@ -205,7 +209,7 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
     if (picks.length === req.count) break;
     const cuts = cutsHeight ? await findCuts(videoId, cutsHeight, c.start - REACH_BACK * 2 - 1, c.start + SNAP * 2).catch(() => []) : [];
     const { start, end } = snap(c.start, c.end, duration, segments, cuts);
-    if (picks.some((p) => start < p.end && end > p.start)) continue;
+    if (picks.some((p) => start < p.end && end > p.start) || inSkip(skips, start, end)) continue;
     const tags = describe(c, start, end, tracks, peaks, signals.chapters);
     picks.push({
       start,
@@ -236,10 +240,20 @@ async function pickCutSource(videoId: string, duration: number, signal: AbortSig
 type Tracks = Record<Feature, Float64Array> & { commentCount: Float64Array };
 
 // Per-second tracks with prefix sums, so any window's total is two lookups.
-function buildTracks(duration: number, signals: Signals, heatmap: { startSeconds: number; endSeconds: number; intensity: number }[], segments: Segment[]): Tracks {
+// More than a couple of seconds of an ad, intro or outro sinks a clip.
+const inSkip = (skips: SponsorSegments, start: number, end: number) =>
+  skips.skip.some((s) => Math.min(end, s.end) - Math.max(start, s.start) > 2);
+
+function buildTracks(
+  duration: number,
+  signals: Signals,
+  heatmap: { startSeconds: number; endSeconds: number; intensity: number }[],
+  segments: Segment[],
+  skips: SponsorSegments
+): Tracks {
   const n = Math.ceil(duration) + 1;
   const raw = Object.fromEntries(
-    ['heat', 'comments', 'commentsFunny', 'commentsUseful', 'commentsHook', 'commentsQuote', 'laughter', 'applause', 'loudness', 'music', 'speech', 'chapter', 'question', 'commentCount'].map((k) => [k, new Float64Array(n)])
+    ['heat', 'comments', 'commentsFunny', 'commentsUseful', 'commentsHook', 'commentsQuote', 'laughter', 'applause', 'loudness', 'music', 'speech', 'chapter', 'question', 'highlight', 'commentCount'].map((k) => [k, new Float64Array(n)])
   ) as Tracks;
   const at = (t: number) => Math.max(0, Math.min(n - 1, Math.floor(t)));
   const add = (track: Float64Array, s: Signal) => (track[at(s.time)] += Math.max(0, s.weight));
@@ -264,6 +278,7 @@ function buildTracks(duration: number, signals: Signals, heatmap: { startSeconds
     for (let t = at(seg.start); t < Math.min(n, Math.ceil(seg.end)); t++) raw.speech[t] = 1;
     if (seg.text.includes('?')) raw.question[at(seg.start)] = 1;
   }
+  for (const t of skips.highlights) if (t < duration) raw.highlight[at(t)] = 1;
   // Every chapter list starts at 0:00, so that one says nothing.
   for (const ch of signals.chapters) if (ch.start > 0 && !SKIP_CHAPTER.test(ch.title)) raw.chapter[at(ch.start)] = 1;
 
@@ -310,13 +325,21 @@ function windowFeatures(tracks: Tracks, start: number, end: number): Record<Feat
     speech: sum(tracks.speech, start, end - 1) / len,
     chapter: sum(tracks.chapter, start - 1, start + 3) > 0 ? 1 : 0,
     question: sum(tracks.question, start, start + 6) > 0 ? 1 : 0,
+    highlight: sum(tracks.highlight, start - 1, end) > 0 ? 1 : 0,
   };
 }
 
 const weigh = (weights: Partial<Record<Feature, number>>, features: Record<Feature, number>) =>
   Object.entries(weights).reduce((total, [f, weight]) => total + weight * features[f as Feature], 0);
 
-function pickCandidates(duration: number, tracks: Tracks, chapters: Chapter[], segments: Segment[], categories: Category[]): Candidate[] {
+function pickCandidates(
+  duration: number,
+  tracks: Tracks,
+  chapters: Chapter[],
+  segments: Segment[],
+  categories: Category[],
+  skips: SponsorSegments
+): Candidate[] {
   const windows: { start: number; end: number }[] = [];
   const seen = new Set<string>();
   const addWindow = (start: number, len: number) => {
@@ -324,7 +347,7 @@ function pickCandidates(duration: number, tracks: Tracks, chapters: Chapter[], s
     const s = Math.round(Math.max(0, Math.min(start, duration - length)));
     const e = Math.round(Math.min(duration, s + length));
     const key = `${s}:${e}`;
-    if (e - s >= Math.min(MIN_CLIP, duration) && !seen.has(key)) {
+    if (e - s >= Math.min(MIN_CLIP, duration) && !seen.has(key) && !inSkip(skips, s, e)) {
       seen.add(key);
       windows.push({ start: s, end: e });
     }
@@ -339,6 +362,7 @@ function pickCandidates(duration: number, tracks: Tracks, chapters: Chapter[], s
   }
   const heatDiff = (t: number) => tracks.heat[t] - (t > 0 ? tracks.heat[t - 1] : 0);
   for (let t = 0; t < tracks.heat.length; t += 5) if (heatDiff(t) >= 0.6) seeds.add(t);
+  for (const t of skips.highlights) seeds.add(Math.round(t));
   for (const seed of seeds) {
     for (const len of LENGTHS) for (const lead of [0.2, 0.5, 0.85]) addWindow(seed - lead * len, len);
   }
@@ -527,6 +551,7 @@ function describe(
   const mentions = Math.round(sum(tracks.commentCount, start - 2, end + 2));
   if (mentions > 0) tags.push(`${mentions} comment mention${mentions === 1 ? '' : 's'}`);
   if (peaks.some((p) => p.startSeconds < end && p.endSeconds > start)) tags.push('replay peak');
+  if (c.features.highlight > 0) tags.push('viewer highlight');
   if (c.features.laughter > 0) tags.push('laughter');
   if (c.features.applause > 0) tags.push('applause');
   if (sum(tracks.loudness, start, end) > 0) tags.push('loud');
@@ -546,6 +571,7 @@ function fallbackTitle(c: Candidate, start: number, end: number, tags: string[],
   if (tags.includes('laughter')) return 'Big laugh';
   if (tags.includes('applause')) return 'Applause moment';
   if (tags.some((t) => t.includes('comment'))) return 'Viewers point here';
+  if (tags.includes('viewer highlight')) return 'Viewers’ highlight';
   if (tags.includes('replay peak')) return 'Most replayed part';
   return `${LABELS[c.category]} moment`;
 }
@@ -560,6 +586,7 @@ function fallbackReason(c: Candidate, tags: string[]): string {
     f.commentsHook + f.commentsQuote > 0 && 'commenters single it out',
     f.question > 0 && c.category === 'hook' && 'it opens on a question',
     chapter && `it starts the chapter “${chapter.slice('chapter: '.length)}”`,
+    tags.includes('viewer highlight') && 'SponsorBlock viewers marked it as the highlight',
     tags.includes('replay peak') && 'viewers replay it most',
     tags.some((t) => t.includes('comment')) && 'viewers timestamp it in comments',
     tags.includes('loud') && 'the energy peaks',
