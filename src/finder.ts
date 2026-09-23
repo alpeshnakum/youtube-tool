@@ -1,6 +1,6 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type Segment, youtubeCaptions } from './captions';
+import { type Segment, type Transcript, youtubeCaptions } from './captions';
 import { findPeaks } from './heatmap';
 import type { JobControl, JobResult } from './jobs';
 import { ensureSource, isCached, sourcePath } from './media';
@@ -151,8 +151,10 @@ export async function findMoments(req: FindRequest, control: JobControl): Promis
   if (!transcript?.length && req.transcribe) {
     const result = await transcribe({ videoId, start: 0, end: duration, language: req.language, separateVocals: false }, control);
     try {
-      transcript = (JSON.parse(await readFile(result.file, 'utf8')) as { segments: Segment[] }).segments;
-      transcriptSource = transcript.length ? 'whisper' : 'none';
+      // Whisper's laughter/applause tags join the lines the way they appear in manual captions.
+      const whisper = JSON.parse(await readFile(result.file, 'utf8')) as Transcript;
+      transcriptSource = whisper.segments.length ? 'whisper' : 'none';
+      transcript = [...whisper.segments, ...(whisper.reactions ?? [])];
     } finally {
       if (result.tempDir) await rm(result.tempDir, { recursive: true, force: true });
     }

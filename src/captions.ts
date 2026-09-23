@@ -17,6 +17,8 @@ export interface Transcript {
   language: string;
   kind?: 'manual' | 'auto';
   segments: Segment[];
+  // Audience sounds whisper heard ("(Laughter)", "(Applause)"): moment signals, not captions.
+  reactions?: Word[];
 }
 
 interface Json3 {

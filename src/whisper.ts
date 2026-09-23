@@ -85,6 +85,35 @@ function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: st
   });
 }
 
+// Whisper leaves out non-speech tags unless the context already has some; with this prompt it
+// marks laughter and applause the way TED captions do (checked against a talk's manual captions:
+// the same five laughs within a second). Transcripts in other languages come out unchanged.
+const REACTION_PROMPT = '(Laughter) So, as I said... (Applause)';
+
+// Tags can span several word tokens ("(audience", "laughing)"); asterisk forms become brackets.
+function splitReactions(tokens: Word[]): { words: Word[]; reactions: Word[] } {
+  const words: Word[] = [];
+  const reactions: Word[] = [];
+  let open = null as Word | null;
+  for (const token of tokens) {
+    const text = token.text.replace(/^\*(.+)\*$/, '($1)');
+    if (open) {
+      open = { ...open, end: token.end, text: `${open.text} ${text}` };
+      if (/[\])]$/.test(text)) {
+        reactions.push(open);
+        open = null;
+      }
+    } else if (/^[[(]/.test(text)) {
+      if (/[\])]$/.test(text)) reactions.push({ ...token, text });
+      else open = { ...token, text };
+    } else {
+      words.push(token);
+    }
+  }
+  if (open) reactions.push(open);
+  return { words, reactions };
+}
+
 const lastPercent = (text: string, pattern: RegExp) => {
   const match = [...text.matchAll(pattern)].at(-1);
   return match ? Number(match[1]) / 100 : null;
@@ -176,7 +205,7 @@ async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<
     await run(
       WHISPER_BIN,
       ['-m', path.join(MODELS_DIR, `ggml-${model}.bin`), '-f', wav, '-l', req.language, '-t', String(THREADS),
-        '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp'],
+        '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp', '--prompt', REACTION_PROMPT],
       timeoutMs,
       (text) => {
         const fraction = lastPercent(text, /progress =\s*(\d+)%/g);
@@ -186,17 +215,20 @@ async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<
     );
 
     const data: WhisperJson = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));
-    const words = (data.transcription ?? [])
-      .map((t) => ({
-        start: Math.round((req.start + t.offsets.from / 1000) * 1000) / 1000,
-        end: Math.round((req.start + Math.min(t.offsets.to / 1000, duration)) * 1000) / 1000,
-        text: t.text.trim(),
-      }))
-      .filter((w) => w.text && !/^[[(].*[\])]$/.test(w.text));
+    const { words, reactions } = splitReactions(
+      (data.transcription ?? [])
+        .map((t) => ({
+          start: Math.round((req.start + t.offsets.from / 1000) * 1000) / 1000,
+          end: Math.round((req.start + Math.min(t.offsets.to / 1000, duration)) * 1000) / 1000,
+          text: t.text.trim(),
+        }))
+        .filter((w) => w.text)
+    );
 
     return {
       language: data.result?.language ?? (req.language === 'auto' ? 'und' : req.language),
       segments: groupWords(words),
+      reactions,
     };
   } finally {
     await rm(tempDir, { recursive: true, force: true });
