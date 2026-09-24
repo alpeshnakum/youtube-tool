@@ -126,3 +126,19 @@ async function fetchCaptions(videoId: string): Promise<Transcript> {
     await rm(tempDir, { recursive: true, force: true });
   }
 }
+
+// The spoken language YouTube has on record for a video ("en", "hi"…), or null when the uploader
+// never set one.
+export function declaredLanguage(videoId: string): Promise<string | null> {
+  return diskCached('language', videoId, Infinity, async () => {
+    const tempDir = await makeTempDir('language');
+    try {
+      const file = path.join(tempDir, 'language.txt');
+      await runYtDlp(['--skip-download', '--print-to-file', '%(language)s', file, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: 90_000 });
+      const code = (await readFile(file, 'utf8')).trim();
+      return /^[a-z]{2,3}(-[A-Za-z]+)?$/.test(code) ? base(code) : null;
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+}

@@ -276,6 +276,9 @@ cannot be made to work is listed with the reason instead of committed.
 - ✅ Layout: 1440×900, 1280×720, 390×844 — no sideways scroll or panel overflow with all 10 tools; empty Stickers/Cuts timeline rows now hidden so the video row stays in view on short screens
 - ✅ Combined export: music track (ducked) + logo + timed sticker + colour background + a cut → 9.0 s video and audio, everything placed right
 - ✅ `npm run build` clean; a read-only review of the whole diff raised two findings, both checked and not real (logo input numbering is right; the diarization timeout is generous)
+- ✅ Follow-up fixes (2026-09-24, from use):
+  - Export failed with "Numerical result out of range" on strong grades (bright + saturated + warm): `colorchannelmixer` only takes −2…2, so the matrix is scaled into range and the gain restored in `lutrgb`, clamped at white like the preview. Verified with every slider at max: export works, colours within ~4 of the preview
+  - Transcribing a Hindi song with *Detect language* gave 0 captions: whisper judged English from the song's English opening line, and the item-4 reaction prompt made it hear only "(Music)". Now *Detect language* uses YouTube's recorded language (`declaredLanguage`, cached), else whisper's detection on 30 s from the middle of the clip; the reaction prompt is used only for English and a wordless result is redone without it. Verified: the song → Hindi, 366 words over 3:38; Ken Robinson (which the small model calls Welsh at 95 %) → English with its 8 laughter/applause tags; a TEDx talk → English
 - Notes: open the app as `localhost` (a bare IP hops to nip.io, a different origin with separate saved projects); heavy optional models install through `setup.sh` (audio events, diarization, TTS ~450 MB total)
 
 ### Bugs

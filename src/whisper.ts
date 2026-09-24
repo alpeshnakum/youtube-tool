@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Segment, Transcript, Word } from './captions';
+import { type Segment, type Transcript, type Word, declaredLanguage } from './captions';
 import { runFfmpeg } from './ffmpeg';
 import type { JobControl, JobResult } from './jobs';
 import { ensureAudio } from './media';
@@ -88,6 +88,7 @@ function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: st
 // Whisper leaves out non-speech tags unless the context already has some; with this prompt it
 // marks laughter and applause the way TED captions do (checked against a talk's manual captions:
 // the same five laughs within a second). Transcripts in other languages come out unchanged.
+// Only used for English: the tags are English words, and on songs the prompt costs words.
 const REACTION_PROMPT = '(Laughter) So, as I said... (Applause)';
 
 // Tags can span several word tokens ("(audience", "laughing)"); asterisk forms become brackets.
@@ -200,33 +201,56 @@ async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<
 
     await runFfmpeg([...inputArgs, '-i', input, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav], { signal });
 
-    control.stage('Transcribing');
-    const outBase = path.join(tempDir, 'transcript');
-    await run(
-      WHISPER_BIN,
-      ['-m', path.join(MODELS_DIR, `ggml-${model}.bin`), '-f', wav, '-l', req.language, '-t', String(THREADS),
-        '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp', '--prompt', REACTION_PROMPT],
-      timeoutMs,
-      (text) => {
-        const fraction = lastPercent(text, /progress =\s*(\d+)%/g);
-        if (fraction !== null) control.progress(fraction);
-      },
-      signal
-    );
+    const modelFile = path.join(MODELS_DIR, `ggml-${model}.bin`);
+    // "Detect language": YouTube's own record of the spoken language first. whisper's guess is
+    // shaky: the small model hears British English as Welsh with 95% confidence, and it judges
+    // from the first 30 s, which a song may open in another language; so when YouTube has no
+    // record, it listens to the middle of the clip.
+    let language = req.language;
+    if (language === 'auto') language = (await declaredLanguage(req.videoId).catch(() => null)) ?? 'auto';
+    if (language === 'auto') {
+      control.stage('Detecting the language');
+      const probe = path.join(tempDir, 'probe.wav');
+      await runFfmpeg(['-ss', String(Math.max(0, duration / 2 - 15)), '-t', '30', '-i', wav, probe], { signal });
+      await run(WHISPER_BIN, ['-m', modelFile, '-f', probe, '-l', 'auto', '-dl', '-t', String(THREADS)], timeoutMs, (text) => {
+        const match = /auto-detected language: ([a-z]+)/.exec(text);
+        if (match) language = match[1];
+      }, signal);
+    }
 
-    const data: WhisperJson = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));
-    const { words, reactions } = splitReactions(
-      (data.transcription ?? [])
-        .map((t) => ({
-          start: Math.round((req.start + t.offsets.from / 1000) * 1000) / 1000,
-          end: Math.round((req.start + Math.min(t.offsets.to / 1000, duration)) * 1000) / 1000,
-          text: t.text.trim(),
-        }))
-        .filter((w) => w.text)
-    );
+    const transcribeWith = async (prompt: boolean) => {
+      control.stage('Transcribing');
+      const outBase = path.join(tempDir, prompt ? 'prompted' : 'transcript');
+      await run(
+        WHISPER_BIN,
+        ['-m', modelFile, '-f', wav, '-l', language, '-t', String(THREADS), '-ml', '1', '-sow', '-oj', '-of', outBase, '-pp', ...(prompt ? ['--prompt', REACTION_PROMPT] : [])],
+        timeoutMs,
+        (text) => {
+          const fraction = lastPercent(text, /progress =\s*(\d+)%/g);
+          if (fraction !== null) control.progress(fraction);
+        },
+        signal
+      );
+      const data: WhisperJson = JSON.parse(await readFile(`${outBase}.json`, 'utf8'));
+      return { data, ...splitReactions(
+        (data.transcription ?? [])
+          .map((t) => ({
+            start: Math.round((req.start + t.offsets.from / 1000) * 1000) / 1000,
+            end: Math.round((req.start + Math.min(t.offsets.to / 1000, duration)) * 1000) / 1000,
+            text: t.text.trim(),
+          }))
+          .filter((w) => w.text)
+      ) };
+    };
+
+    // The reaction prompt is English and only helps speech; on music it can talk whisper into
+    // hearing nothing but "(Music)", so an empty result is redone without it.
+    let result = await transcribeWith(language === 'en');
+    if (!result.words.length && language === 'en') result = await transcribeWith(false);
+    const { data, words, reactions } = result;
 
     return {
-      language: data.result?.language ?? (req.language === 'auto' ? 'und' : req.language),
+      language: data.result?.language ?? (language === 'auto' ? 'und' : language),
       segments: groupWords(words),
       reactions,
     };
