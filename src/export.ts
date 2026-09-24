@@ -390,12 +390,17 @@ function audioGraph({ original, tracks }: AudioMix, length: number, out: string,
   return chains.join(';');
 }
 
-function gradeFilters({ matrix: m, contrast, lut }: Grade): string[] {
+// colorchannelmixer takes coefficients from -2 to 2, and strong settings (bright + saturated +
+// warm) go past that; the mixer then gets the matrix divided by a gain that lutrgb multiplies back,
+// clamping at white first, as the preview's filter does, before the contrast.
+function gradeFilters({ matrix, contrast, lut }: Grade): string[] {
   const n = (v: number) => v.toFixed(5);
-  const slope = (channel: string) => `${channel}='clip((val-127.5)*${n(contrast)}+127.5,0,255)'`;
+  const gain = Math.max(1, ...matrix.map((v) => Math.abs(v) / 2));
+  const m = matrix.map((v) => v / gain);
+  const slope = (channel: string) => `${channel}='clip((min(val*${n(gain)},255)-127.5)*${n(contrast)}+127.5,0,255)'`;
   return [
     `colorchannelmixer=rr=${n(m[0])}:rg=${n(m[1])}:rb=${n(m[2])}:gr=${n(m[3])}:gg=${n(m[4])}:gb=${n(m[5])}:br=${n(m[6])}:bg=${n(m[7])}:bb=${n(m[8])}`,
-    ...(contrast !== 1 ? [`lutrgb=${['r', 'g', 'b'].map(slope).join(':')}`] : []),
+    ...(contrast !== 1 || gain > 1 ? [`lutrgb=${['r', 'g', 'b'].map(slope).join(':')}`] : []),
     ...(lut ? [`lut3d=file='${filterPath(lutPath(lut))}':interp=trilinear`] : []),
   ];
 }
