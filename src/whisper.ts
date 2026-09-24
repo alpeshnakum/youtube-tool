@@ -107,6 +107,19 @@ async function titleLanguage(videoId: string): Promise<string | null> {
   return counts[0][0] >= 3 ? counts[0][1] : null;
 }
 
+// Languages with a script of their own: a transcript in them must mostly be in that script.
+const SCRIPT_OF: Record<string, RegExp> = {
+  gu: /[\u0A80-\u0AFF]/g,
+  bn: /[\u0980-\u09FF]/g,
+  pa: /[\u0A00-\u0A7F]/g,
+  ta: /[\u0B80-\u0BFF]/g,
+  te: /[\u0C00-\u0C7F]/g,
+  kn: /[\u0C80-\u0CFF]/g,
+  ml: /[\u0D00-\u0D7F]/g,
+  hi: /[\u0900-\u097F]/g,
+  mr: /[\u0900-\u097F]/g,
+};
+
 // Only used for English: the tags are English words, and on songs the prompt costs words.
 const REACTION_PROMPT = '(Laughter) So, as I said... (Applause)';
 
@@ -267,6 +280,16 @@ async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<
     let result = await transcribeWith(language === 'en');
     if (!result.words.length && language === 'en') result = await transcribeWith(false);
     const { data, words, reactions } = result;
+    // A model that can't read the language writes another script instead (small hears Gujarati
+    // and answers in Telugu letters); that is garbage, not captions.
+    const script = SCRIPT_OF[language];
+    if (script && words.length) {
+      const letters = words.map((w) => w.text).join('').replace(/[\s\p{P}\p{N}]/gu, '');
+      const inScript = (letters.match(script) ?? []).length;
+      if (inScript < letters.length * 0.5) {
+        throw new ClipError(`The installed whisper model (${model}) cannot transcribe this language; it answered in another script. A larger model (large-v3-turbo) is needed.`, 422);
+      }
+    }
 
     return {
       language: data.result?.language ?? (language === 'auto' ? 'und' : language),
