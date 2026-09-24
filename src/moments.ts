@@ -284,7 +284,7 @@ export async function clipMeta(videoTitle: string, text: string, signal?: AbortS
   };
 }
 
-// Caption translation stays on scripts the bundled fonts cover (Latin, Devanagari, Urdu).
+// Caption translation stays on scripts the bundled fonts cover (Latin, Devanagari, Gujarati, Urdu).
 export const TRANSLATE_TO: Record<string, string> = {
   en: 'English',
   es: 'Spanish',
@@ -295,6 +295,7 @@ export const TRANSLATE_TO: Record<string, string> = {
   id: 'Indonesian',
   tr: 'Turkish',
   hi: 'Hindi (Devanagari script)',
+  gu: 'Gujarati (Gujarati script)',
   ur: 'Urdu (Arabic script)',
 };
 

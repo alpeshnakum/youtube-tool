@@ -11,6 +11,7 @@ const LANGUAGES = [
   ['auto', 'Detect language'],
   ['en', 'English'],
   ['hi', 'Hindi'],
+  ['gu', 'Gujarati'],
   ['ur', 'Urdu'],
   ['pa', 'Punjabi'],
   ['bn', 'Bengali'],
@@ -27,7 +28,7 @@ const LANGUAGES = [
   ['ko', 'Korean'],
 ];
 
-// Targets the bundled fonts can draw (Latin, Devanagari, Urdu); the server holds the same list.
+// Targets the bundled fonts can draw (Latin, Devanagari, Gujarati, Urdu); the server holds the same list.
 const TRANSLATE_TO = [
   ['en', 'English'],
   ['es', 'Spanish'],
@@ -38,6 +39,7 @@ const TRANSLATE_TO = [
   ['id', 'Indonesian'],
   ['tr', 'Turkish'],
   ['hi', 'Hindi'],
+  ['gu', 'Gujarati'],
   ['ur', 'Urdu'],
 ];
 

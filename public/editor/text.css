@@ -7,6 +7,7 @@
 @font-face { font-family: "tx Bebas Neue"; src: url("/fonts/BebasNeue-Regular.ttf"); font-weight: 400; }
 @font-face { font-family: "tx Anton"; src: url("/fonts/Anton-Regular.ttf"); font-weight: 400; }
 @font-face { font-family: "tx Hind"; src: url("/fonts/Hind-Bold.ttf"); font-weight: 700; }
+@font-face { font-family: "tx Hind Vadodara"; src: url("/fonts/HindVadodara-Bold.ttf"); font-weight: 700; }
 @font-face { font-family: "tx Lateef"; src: url("/fonts/Lateef-Bold.ttf"); font-weight: 700; }
 
 /* ---------- panel ---------- */

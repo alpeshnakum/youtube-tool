@@ -8,6 +8,7 @@ import type { JobControl, JobResult } from './jobs';
 import { ensureAudio } from './media';
 import { createLimiter, diskCached, exists, isVideoId, makeTempDir } from './shared';
 import { ClipError, cancelled, killGroup } from './ytdlp';
+import { fetchHeatmap } from './youtube';
 
 const TOOLS_DIR = path.resolve(process.cwd(), '.tools');
 const WHISPER_BIN = path.join(TOOLS_DIR, 'whisper.cpp/build/bin/whisper-cli');
@@ -88,6 +89,24 @@ function run(bin: string, args: string[], timeoutMs: number, onStderr: (text: st
 // Whisper leaves out non-speech tags unless the context already has some; with this prompt it
 // marks laughter and applause the way TED captions do (checked against a talk's manual captions:
 // the same five laughs within a second). Transcripts in other languages come out unchanged.
+// Scripts that belong to one language each: a title written in one tells the language when
+// YouTube has none on record (whisper's small model hears Gujarati as Hindi).
+const TITLE_SCRIPTS: [RegExp, string][] = [
+  [/[\u0A80-\u0AFF]/g, 'gu'],
+  [/[\u0980-\u09FF]/g, 'bn'],
+  [/[\u0A00-\u0A7F]/g, 'pa'],
+  [/[\u0B80-\u0BFF]/g, 'ta'],
+  [/[\u0C00-\u0C7F]/g, 'te'],
+  [/[\u0C80-\u0CFF]/g, 'kn'],
+  [/[\u0D00-\u0D7F]/g, 'ml'],
+];
+
+async function titleLanguage(videoId: string): Promise<string | null> {
+  const title = await fetchHeatmap(videoId).then((r) => r.title, () => '');
+  const counts = TITLE_SCRIPTS.map(([pattern, code]) => [title.match(pattern)?.length ?? 0, code] as const).sort((a, b) => b[0] - a[0]);
+  return counts[0][0] >= 3 ? counts[0][1] : null;
+}
+
 // Only used for English: the tags are English words, and on songs the prompt costs words.
 const REACTION_PROMPT = '(Laughter) So, as I said... (Applause)';
 
@@ -207,7 +226,7 @@ async function runWhisper(req: TranscribeRequest, control: JobControl): Promise<
     // from the first 30 s, which a song may open in another language; so when YouTube has no
     // record, it listens to the middle of the clip.
     let language = req.language;
-    if (language === 'auto') language = (await declaredLanguage(req.videoId).catch(() => null)) ?? 'auto';
+    if (language === 'auto') language = (await declaredLanguage(req.videoId).catch(() => null)) ?? (await titleLanguage(req.videoId)) ?? 'auto';
     if (language === 'auto') {
       control.stage('Detecting the language');
       const probe = path.join(tempDir, 'probe.wav');

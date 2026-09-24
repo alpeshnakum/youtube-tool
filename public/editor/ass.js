@@ -12,6 +12,7 @@ export const FONTS = [
   { name: 'Bebas Neue', label: 'Bebas Neue', weight: 400, em: 0.7692, bold: 0, scripts: ['latin'], file: 'BebasNeue-Regular.ttf' },
   { name: 'Anton', label: 'Anton', weight: 400, em: 0.5769, bold: 0, scripts: ['latin'], file: 'Anton-Regular.ttf' },
   { name: 'Hind', label: 'Hind Bold (Hindi)', weight: 700, em: 0.6246, bold: 1, scripts: ['latin', 'deva'], file: 'Hind-Bold.ttf' },
+  { name: 'Hind Vadodara', label: 'Hind Vadodara Bold (Gujarati)', weight: 700, em: 0.6676, bold: 1, scripts: ['latin', 'gujr'], file: 'HindVadodara-Bold.ttf' },
   { name: 'Lateef', label: 'Lateef Bold (Urdu)', weight: 700, em: 0.4842, bold: 1, scripts: ['latin', 'arab'], file: 'Lateef-Bold.ttf' },
 ];
 
@@ -21,6 +22,7 @@ export const fontByName = (name) => FONTS.find((f) => f.name === name);
 // system fonts, so text in these scripts switches font explicitly when the style font lacks them.
 export const SCRIPTS = [
   { id: 'deva', pattern: /[ऀ-ॿ]/, font: fontByName('Hind') },
+  { id: 'gujr', pattern: /[\u0A80-\u0AFF]/, font: fontByName('Hind Vadodara') },
   // Lateef's tall line metrics leave its letters small at a given size; 1.7× brings the letter
   // bodies level with Hind's and close to Inter's x-height.
   { id: 'arab', pattern: /[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/, font: fontByName('Lateef'), scale: 1.7 },
